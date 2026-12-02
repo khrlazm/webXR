@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Wayang Kulit · Kinematic Sticks</title>
+<style>
+:root{--panel:rgba(250,240,220,.92);--ink:#2a1a0e;--line:#8a5a2b;--on:#c4571d;--on-ink:#fff6e6;
+ box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--panel:rgba(30,18,10,.9);--ink:#f3e4c8;--line:#a9723a;--on:#e08a3c;--on-ink:#1c0f06}}
+html,body{height:100%;margin:0;background:#2a1d14;font-family:Georgia,"Times New Roman",serif;overflow:hidden}
+canvas{display:block}
+#hud{position:fixed;left:12px;top:calc(12px + env(safe-area-inset-top,0px));width:min(320px,calc(100vw - 24px));background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:12px 14px;font-size:14px;line-height:1.45}
+#hud h1{font-size:17px;margin:0 0 6px}
+.row{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+#hud button{font:inherit;font-size:13px;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:4px;padding:5px 9px;cursor:pointer}
+#hud button[aria-pressed="true"]{background:var(--on);color:var(--on-ink);border-color:var(--on)}
+#hud button:focus-visible{outline:2px solid var(--on);outline-offset:2px}
+#status div{display:flex;justify-content:space-between;gap:10px;border-top:1px dotted var(--line);padding:3px 0}
+small{opacity:.85}
+</style>
+</head>
+<body>
+<div id="hud">
+  <h1>Dalang’s two-handed grip</h1>
+  <div class="row" role="group" aria-label="Active hand">
+    <button id="b0" aria-pressed="true">Hand 1</button><button id="b1" aria-pressed="false">Hand 2</button><button id="reset">Reset</button>
+  </div>
+  <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:2px 0 6px">Damping <input type="range" id="damp" min="0" max="3" step="0.1" value="1" style="flex:1;accent-color:var(--on)"><span id="dampv" style="min-width:2.2em;text-align:right">1.0</span></label>
+  <div id="status"><div><span>Hand 1</span><span id="s0">empty</span></div><div><span>Hand 2</span><span id="s1">empty</span></div></div>
+  <p style="margin:6px 0 0;font-size:12.5px;line-height:1.35"><b>Cast</b> · Seri Rama, the Hero (precise) · Maharaja Rawana, the Tyrant (heavy) · Pak Dogol, the Fool (floppy) · Hanuman, the Trickster (light) · Siti Dewi, the Heroine (graceful)</p>
+  <p style="margin:8px 0 0"><small>Primary grab takes the nearest stick; secondary adds every other stick overlapping the hand; grabbing a stick the other hand holds takes it over. Thrust the cempurit tip into the batang pisang to stick it, pull up along it to free it. VR: squeeze = primary, trigger = secondary. Desktop: mouse moves the active hand, left click = primary, right click or Space = secondary, Tab switches hands, wheel = depth, R = reset. Brass plate and drum in front of you: swipe an empty hand through them, or press grab on them. Click or press a key once to enable sound.</small></p>
+</div>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import * as RNS from 'https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.12.0/rapier.es.js';
+const RAPIER = RNS.default ?? RNS;
+const $ = id => document.getElementById(id);
+try { await RAPIER.init(); } catch (e) { $('s0').textContent = 'physics failed: ' + e.message; throw e; }
+
+/* ================= constants ================= */
+const STEP = 1 / 240, T = RAPIER.RigidBodyType;
+const TZ = -0.5, L = 0.15, TIP = 0.30;     // L: half-length of a control stick; TIP: the cempurit reaches this far below the body's centre     // TZ: depth of the main log, about an arm's length from the player
+const MAIN_TOP = 0.55;                     // top of the main batang pisang (the altar sits 10 cm below it)
+const SCREEN_Z = TZ - 0.2;                 // the shadow screen stands just behind the puppets
+// the batang pisang: the long one on the stand, plus one low log on the floor at each side
+// each log: centre, which axis it runs along, half length, top height, and the yaw a puppet takes when planted in it
+const SIDE_YAW = 60 * Math.PI / 180;   // side puppets turn to face the player
+const LOGS = [{ cx: 0, cz: TZ, along: 'x', half: 1.0, top: MAIN_TOP, yaw: 0 },
+              { cx: -0.8, cz: -0.15, along: 'z', half: 0.4, top: 0.10, yaw: SIDE_YAW },
+              { cx: 0.8, cz: -0.15, along: 'z', half: 0.4, top: 0.10, yaw: -SIDE_YAW }];
+const logAt = t => LOGS.find(l => {
+  const d = l.along === 'x' ? t.x - l.cx : t.z - l.cz, c = l.along === 'x' ? t.z - l.cz : t.x - l.cx;
+  return Math.abs(d) < l.half && Math.abs(c) < 0.04 && t.y < l.top + 0.015 && t.y > l.top - 0.24;
+});
+const logAnchor = (l, t) => new THREE.Vector3(l.along === 'x' ? t.x : l.cx, l.top - 0.04, l.along === 'x' ? l.cz : t.z);   // snap to the log's centre line
+const yawQ = a => { const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), a); return { x: q.x, y: q.y, z: q.z, w: q.w }; };
+const REACH_ARM = 0.232;                  // a held stick's hand-end stays this close to its shoulder (arm is 0.24 long)
+const HAND_REACH = 0.07;
+const SHARE_ROD = 0.5;                    // share of over-reach the stick gives up; the rest moves the body
+const LIMB_COLLISION = false;
+const ONE = new THREE.Vector3(1, 1, 1), QI = { x: 0, y: 0, z: 0, w: 1 };
+
+/* ================= renderer / scene ================= */
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true; renderer.xr.enabled = true; renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x2a1d14);
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 50);
+camera.position.set(0, 0.95, 1.6); camera.lookAt(0, 0.7, -0.5);
+scene.add(new THREE.HemisphereLight(0xffe2b0, 0x4a3320, 1.2));
+const lamp = new THREE.SpotLight(0xffc77a, 18, 7, 1.0, 0.5, 1.5);
+lamp.position.set(0, 1.7, 0.4); lamp.target.position.set(0, 0.9, SCREEN_Z); lamp.castShadow = true; lamp.shadow.mapSize.set(1024, 1024); lamp.shadow.bias = -0.0005;
+scene.add(lamp, lamp.target);
+const std = (c, r = 0.8) => new THREE.MeshStandardMaterial({ color: c, roughness: r, side: THREE.DoubleSide });
+const M = { leather: std(0x17110d), gold: std(0xd9b45a, .6), wood: std(0x9a6a3a), yellow: std(0xe3b52f), teal: std(0x6ec5b8), log: std(0xb5a45a), stand: std(0x3a2616), screen: std(0xf2e3c4, 1) };
+const mesh = (g, m, x = 0, y = 0, z = 0) => { const o = new THREE.Mesh(g, m); o.position.set(x, y, z); o.castShadow = true; return o; };
+const screen = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 2.0), M.screen); screen.position.set(0, 0.95, SCREEN_Z); screen.receiveShadow = true;
+/* procedural textures: a plank floor and a plaited mengkuang (pandan) mat, drawn on canvases so nothing is downloaded */
+const seeded = seed => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+const aniso = renderer.capabilities ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 1;
+const canvasTex = (c, rx, ry) => { const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = aniso; return t; };
+function woodCanvas() {
+  const c = mkCanvas(1024, 1024), g = c.getContext('2d'), rnd = seeded(11), N = 8, pw = 1024 / N;
+  for (let i = 0; i < N; i++) {
+    const joint = 180 + rnd() * 660;
+    for (const [x0, x1] of [[0, joint], [joint, 1024]]) {
+      const tone = 0.8 + rnd() * 0.4, y0 = i * pw;
+      g.fillStyle = `rgb(${110 * tone | 0},${72 * tone | 0},${40 * tone | 0})`; g.fillRect(x0, y0, x1 - x0, pw);
+      for (let k = 0; k < 34; k++) {   // grain
+        const y = y0 + 3 + rnd() * (pw - 6);
+        g.strokeStyle = `rgba(45,25,10,${0.07 + rnd() * 0.2})`; g.lineWidth = 0.6 + rnd() * 1.7;
+        g.beginPath(); g.moveTo(x0, y); g.bezierCurveTo(x0 + (x1 - x0) * 0.3, y + (rnd() - 0.5) * 7, x0 + (x1 - x0) * 0.7, y + (rnd() - 0.5) * 7, x1, y + (rnd() - 0.5) * 4); g.stroke();
+      }
+      if (rnd() < 0.35) {   // a knot
+        const kx = x0 + (x1 - x0) * (0.2 + rnd() * 0.6), ky = y0 + pw * (0.3 + rnd() * 0.4);
+        for (let r = 12; r > 2; r -= 3) { g.strokeStyle = `rgba(40,20,8,${0.25 + (12 - r) * 0.03})`; g.lineWidth = 1.5; g.beginPath(); g.ellipse(kx, ky, r * 1.8, r * 0.8, 0, 0, 6.283); g.stroke(); }
+      }
+      g.fillStyle = 'rgba(18,9,4,0.92)'; g.fillRect(x0, y0, x1 - x0, 2.5); g.fillRect(x0, y0, 2.5, pw);   // gaps between boards
+      g.fillStyle = 'rgba(255,230,190,0.07)'; g.fillRect(x0, y0 + 2.5, x1 - x0, 2);                         // faint edge highlight
+    }
+  }
+  return c;
+}
+function matCanvas() {   // a plaited mengkuang (pandan) mat: 64 x 42 strips, over-under weave, dyed diamond motif and border
+  const NX = 64, NY = 42, w = 16, c = mkCanvas(NX * w, NY * w), g = c.getContext('2d'), rnd = seeded(5);
+  const straw = [[214, 188, 122], [226, 201, 138], [202, 174, 108], [220, 194, 128]], red = [150, 38, 32], green = [34, 92, 58], black = [28, 24, 22];
+  const rgba = (k, f, a = 1) => `rgba(${k[0] * f | 0},${k[1] * f | 0},${k[2] * f | 0},${a})`;
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+    const d = Math.abs(i - (NX - 1) / 2) + Math.abs((j - (NY - 1) / 2) * 1.5), edge = Math.min(i, j, NX - 1 - i, NY - 1 - j);
+    let col = straw[(i * 7 + j * 13 + (i ^ j)) % 4];
+    if (edge < 1) col = red; else if (edge < 3) col = black; else if (edge < 4) col = red;
+    else if (d % 11 < 2) col = Math.floor(d / 11) % 2 ? green : red;
+    else if (d % 11 < 3 && Math.floor(d / 11) % 3 === 0) col = black;
+    const f = 0.9 + rnd() * 0.18, x = i * w, y = j * w, hTop = (i + j) % 2 === 0;
+    g.fillStyle = rgba(col, 0.45); g.fillRect(x, y, w, w);                       // the strip underneath, in shadow
+    g.fillStyle = rgba(col, f);
+    if (hTop) { g.fillRect(x, y + 1.5, w, w - 3); g.fillStyle = rgba([255, 245, 215], 1, 0.16); g.fillRect(x, y + w / 2 - 1, w, 3);
+                g.fillStyle = 'rgba(40,25,5,0.25)'; g.fillRect(x, y + 1.5, w, 1); }
+    else { g.fillRect(x + 1.5, y, w - 3, w); g.fillStyle = rgba([255, 245, 215], 1, 0.16); g.fillRect(x + w / 2 - 1, y, 3, w);
+           g.fillStyle = 'rgba(40,25,5,0.25)'; g.fillRect(x + 1.5, y, 1, w); }
+    for (let s = 0; s < 2; s++) { g.fillStyle = `rgba(70,50,15,${0.05 + rnd() * 0.08})`;   // fibre streaks
+      if (hTop) g.fillRect(x + rnd() * w * 0.4, y + 2 + rnd() * (w - 5), w * 0.6, 0.8); else g.fillRect(x + 2 + rnd() * (w - 5), y + rnd() * w * 0.4, 0.8, w * 0.6); }
+  }
+  return c;
+}
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshStandardMaterial({ map: canvasTex(woodCanvas(), 6, 6), roughness: 0.75 }));
+floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true;
+const MAT_W = 2.56, MAT_D = 1.68;       // 64 x 42 strips of 4 cm: under the player and the side logs, in front of the altar
+const matTop = new THREE.MeshStandardMaterial({ map: canvasTex(matCanvas(), 1, 1), roughness: 0.95 }), matSide = std(0x8a6a30, 1);
+const mat = new THREE.Mesh(new THREE.BoxGeometry(MAT_W, 0.012, MAT_D), [matSide, matSide, matTop, matSide, matSide, matSide]);
+mat.position.set(0, 0.006, 0.2); mat.receiveShadow = true;
+const stand = mesh(new THREE.BoxGeometry(2.3, MAIN_TOP - 0.10, 0.2), M.stand, 0, (MAIN_TOP - 0.10) / 2, TZ);
+const log = mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.0, 20), M.log, 0, MAIN_TOP - 0.05, TZ); log.rotation.z = Math.PI / 2;
+scene.add(screen, floor, mat, stand, log);
+for (const l of LOGS.slice(1)) { const m = mesh(new THREE.CylinderGeometry(0.05, 0.05, 2 * l.half, 20), M.log, l.cx, 0.05, l.cz); m.rotation.x = Math.PI / 2; scene.add(m); }
+
+/* error panel in the world, so a failing frame never looks like a black screen in VR */
+const dbg = document.createElement('canvas'); dbg.width = 512; dbg.height = 128;
+const dctx = dbg.getContext('2d'), dtex = new THREE.CanvasTexture(dbg);
+const dmesh = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.2), new THREE.MeshBasicMaterial({ map: dtex, transparent: true }));
+dmesh.position.set(0, 1.5, -0.9); dmesh.visible = false; scene.add(dmesh);
+function dbgText(msg) {
+  dctx.fillStyle = 'rgba(120,0,0,.9)'; dctx.fillRect(0, 0, 512, 128); dctx.fillStyle = '#fff'; dctx.font = '20px sans-serif';
+  [0, 1, 2].forEach(i => dctx.fillText(msg.slice(i * 46, i * 46 + 46), 10, 40 + i * 35)); dtex.needsUpdate = true; dmesh.visible = true;
+}
+
+/* ================= physics world ================= */
+const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 }); world.timestep = STEP;
+try { world.integrationParameters.numSolverIterations = 30; world.integrationParameters.numInternalPgsIterations = 4; } catch (e) { /* older API */ }
+// collision groups: puppet body -> world only; cempurit also meets the log until it is stuck; limbs meet nothing
+const PG = (1 << 16) | 2, FG = (2 << 16) | 5, LG = (8 << 16) | 4, CG = (4 << 16) | 10, CGS = (4 << 16) | 2;
+world.createCollider(RAPIER.ColliderDesc.cuboid(6, 0.05, 6).setTranslation(0, -0.05, 0).setCollisionGroups(FG));
+world.createCollider(RAPIER.ColliderDesc.cuboid(1.15, (MAIN_TOP - 0.10) / 2, 0.1).setTranslation(0, (MAIN_TOP - 0.10) / 2, TZ).setCollisionGroups(FG));
+world.createCollider(RAPIER.ColliderDesc.cuboid(1.0, 0.05, 0.05).setTranslation(0, MAIN_TOP - 0.05, TZ).setCollisionGroups(LG));   // batang pisang
+for (const l of LOGS.slice(1)) world.createCollider(RAPIER.ColliderDesc.cuboid(0.05, 0.05, l.half).setTranslation(l.cx, 0.05, l.cz).setCollisionGroups(LG));
+
+const quatZ = a => ({ x: 0, y: 0, z: Math.sin(a / 2), w: Math.cos(a / 2) });
+const bodyM = b => { const t = b.translation(), r = b.rotation(); return new THREE.Matrix4().compose(new THREE.Vector3(t.x, t.y, t.z), new THREE.Quaternion(r.x, r.y, r.z, r.w), ONE); };
+const parts = [], links = [];
+function col(b, hx, hy, hz, mass, off = [0, 0, 0], groups = PG) {   // explicit inertia: thin parts get a sane one
+  const I = mass * Math.max(hx, hy, hz) ** 2 / 3;
+  return world.createCollider(RAPIER.ColliderDesc.cuboid(hx, hy, hz).setTranslation(...off)
+    .setMassProperties(mass, { x: 0, y: 0, z: 0 }, { x: I, y: I, z: I }, QI).setCollisionGroups(groups), b);
+}
+
+/* ================= puppets ================= */
+let DAMP = 1;
+const armBodies = new Set(), allParts = [], allLinks = [], ALLG = [], Zax = { x: 0, y: 0, z: 1 };
+function makePuppet(tag, pos, pal, log) {   // pos = where the tip goes in its log; the puppet's frame is turned by the log's yaw
+  const yaw = log.yaw, qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+  const W = (x, y, z) => new THREE.Vector3(x, y, z).applyQuaternion(qYaw).add(new THREE.Vector3(pos.x, 0, pos.z));
+  const ty = log.top - 0.04 + TIP;   // home height of the body: tip 4 cm into its log
+  const S = { stuck: false, push: 0, thrust: 0, cool: 0, prevTip: new THREE.Vector3() }, mine = [];
+  const dyn = (p, rz, meshes) => {   // p is in the puppet's own frame (x across, y up, z front)
+    const w = W(...p), q = qYaw.clone().multiply(new THREE.Quaternion(0, 0, Math.sin(rz / 2), Math.cos(rz / 2))), qq = { x: q.x, y: q.y, z: q.z, w: q.w };
+    const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(w.x, w.y, w.z).setRotation(qq).setLinearDamping(0.8).setAngularDamping(4).setCanSleep(false));
+    const root = new THREE.Group(); meshes.forEach(m => root.add(m)); scene.add(root);
+    const part = { body, root, dm: pal.damp, home: { p: [w.x, w.y, w.z], q: qq } }; allParts.push(part); mine.push(part);
+    return body;
+  };
+  const torso = dyn([0, ty, 0], 0, [
+    mesh(new THREE.BoxGeometry(0.14 * pal.bw, 0.22, 0.008), pal.body),
+    mesh(new THREE.CircleGeometry(0.066, 24), pal.body, 0, 0.17, 0.001),
+    mesh(new THREE.CircleGeometry(0.052, 24), pal.face, 0.006, 0.17, 0.006),
+    mesh(new THREE.CircleGeometry(0.007, 8), M.leather, 0.022, 0.18, 0.008),                 // eye
+    mesh(new THREE.PlaneGeometry(0.17 * pal.bw, 0.11), pal.skirt, 0, -0.14, 0.005),
+    mesh(new THREE.PlaneGeometry(0.17 * pal.bw, 0.03), pal.stripe, 0, -0.1, 0.006),
+    mesh(new THREE.CylinderGeometry(0.008, 0.008, TIP - 0.11, 10), M.wood, 0, -(TIP + 0.11) / 2, 0),
+    ...pal.extras()
+  ]);
+  col(torso, 0.07, 0.11, 0.012, 0.06);
+  const cempCol = col(torso, 0.012, (TIP - 0.11) / 2, 0.012, 0.03, [0, -(TIP + 0.11) / 2, 0], CG);
+
+  function makeArm(side, rz) {     // body ⟷ shoulder(hinge) ⟷ upper arm ⟷ elbow(hinge) ⟷ forearm ⟷ wrist(ball) ⟷ stick
+    const sx = side * 0.07, sy = ty + 0.08, u = [-Math.sin(rz), Math.cos(rz)], hx = sx + side * 0.24;
+    const limb = () => mesh(new THREE.BoxGeometry(0.12, 0.03, 0.008), pal.body);
+    const up = dyn([sx + side * 0.06, sy, 0], 0, [limb()]);
+    const fo = dyn([sx + side * 0.18, sy, 0], 0, [limb(), mesh(new THREE.CircleGeometry(0.02, 12), pal.face, side * 0.06, 0, 0.006)]);
+    const rod = dyn([hx - u[0] * L, sy - u[1] * L, 0], rz, [mesh(new THREE.CylinderGeometry(0.006, 0.006, 2 * L, 8), M.wood)]);
+    const lg = LIMB_COLLISION ? PG : 0;
+    col(up, 0.06, 0.015, 0.012, 0.07 * pal.mass, [0, 0, 0], lg); col(fo, 0.06, 0.015, 0.012, 0.07 * pal.mass, [0, 0, 0], lg); col(rod, 0.012, L, 0.012, 0.07 * pal.mass, [0, 0, 0], lg);
+    armBodies.add(up); armBodies.add(fo);
+    world.createImpulseJoint(RAPIER.JointData.revolute({ x: sx, y: 0.08, z: 0 }, { x: -side * 0.06, y: 0, z: 0 }, Zax), torso, up, true);   // shoulder: hinge, free 360° about z
+    world.createImpulseJoint(RAPIER.JointData.revolute({ x: side * 0.06, y: 0, z: 0 }, { x: -side * 0.06, y: 0, z: 0 }, Zax), up, fo, true);   // elbow: hinge, free 360° about z
+    world.createImpulseJoint(RAPIER.JointData.spherical({ x: side * 0.06, y: 0, z: 0 }, { x: 0, y: L, z: 0 }), fo, rod, true);   // wrist: ball joint
+    allLinks.push({ p: torso, c: up, aP: [sx, 0.08, 0], aC: [-side * 0.06, 0, 0] },
+                  { p: up, c: fo, aP: [side * 0.06, 0, 0], aC: [-side * 0.06, 0, 0] },
+                  { p: fo, c: rod, aP: [side * 0.06, 0, 0], aC: [0, L, 0] });
+    return rod;
+  }
+  const frontRod = makeArm(-1, 0), backRod = makeArm(1, -1.02);   // back rod angles in so one fist can hold it together with the top of the cempurit
+
+  const P = { tag, ox: pos.x, S, torso, name: pal.name, role: pal.role };
+  /* the three sticks. Held ⇒ kinematic, driven by the hand. Parked ⇒ kinematic at the home pose until freed. */
+  const G = P.G = [
+    { name: 'cempurit',  body: torso,    a: [0, -TIP, 0], b: [0, -0.11, 0], puppet: P },
+    { name: 'back rod',  body: backRod,  a: [0, -L, 0],   b: [0, L, 0],  sh: [0.07, 0.08, 0], puppet: P },
+    { name: 'front rod', body: frontRod, a: [0, -L, 0],   b: [0, L, 0],  sh: [-0.07, 0.08, 0], puppet: P }
+  ];
+  const [C, BR, FR] = G, rods = [BR, FR];
+  ALLG.push(...G);
+
+  /* ---- batang pisang ---- */
+  const tipWorld = () => new THREE.Vector3(0, -TIP, 0).applyMatrix4(bodyM(torso));
+  function stickIn(anchor, yawA) {     // body + cempurit freeze upright, tip planted in the log
+    if (S.stuck) return;
+    const p = { x: anchor.x, y: anchor.y + TIP, z: anchor.z };
+    torso.setBodyType(T.KinematicPositionBased, true);
+    const qy = yawQ(yawA); torso.setRotation(qy, true); torso.setTranslation(p, true); torso.setNextKinematicTranslation(p); torso.setNextKinematicRotation(qy);
+    torso.setLinvel({ x: 0, y: 0, z: 0 }, true); torso.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    S.stuck = true; cempCol.setCollisionGroups(CGS);
+  }
+  function pullOut() {
+    if (!S.stuck) return;
+    S.stuck = false; S.cool = 0.5; cempCol.setCollisionGroups(CG);
+    if (!C.heldBy) torso.setBodyType(T.Dynamic, true);
+    for (const g of rods) if (g.parked && !g.heldBy) { g.parked = false; g.body.setBodyType(T.Dynamic, true); }
+  }
+  P.stickLogic = dt => {         // per frame: detect a stab (fast thrust, or a firm press into the log)
+    const tip = tipWorld();
+    S.thrust = Math.max(S.thrust * Math.pow(0.02, dt), Math.max(0, (S.prevTip.y - tip.y) / dt));
+    S.prevTip.copy(tip); S.cool = Math.max(0, S.cool - dt);
+    const push = S.push; S.push = 0;
+    if (S.stuck) return;
+    const r = torso.rotation(), down = new THREE.Vector3(0, -1, 0).applyQuaternion(new THREE.Quaternion(r.x, r.y, r.z, r.w));
+    const lg = logAt(tip);       // any puppet can be stabbed into any log
+    if (!S.cool && lg && down.y < -0.8 && (S.thrust > 0.6 || push > 0.04)) stickIn(logAnchor(lg, tip), lg.yaw);
+  };
+  P.plant = () => {              // reset: puppet stuck in the log, rods parked at home
+    hands.forEach(h => { const own = h.held.filter(g => g.puppet === P); if (own.length) h.release(true, null, own); });
+    mine.forEach(p => {
+      p.body.setBodyType(T.Dynamic, true);
+      p.body.setTranslation({ x: p.home.p[0], y: p.home.p[1], z: p.home.p[2] }, true); p.body.setRotation(p.home.q, true);
+      p.body.setLinvel({ x: 0, y: 0, z: 0 }, true); p.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    });
+    G.forEach(g => { g.heldBy = null; g.sp = null; });
+    for (const g of rods) { g.parked = true; g.body.setBodyType(T.KinematicPositionBased, true); }
+    S.stuck = false; S.cool = 0; S.thrust = 0; stickIn(new THREE.Vector3(pos.x, log.top - 0.04, pos.z), yaw);
+  };
+
+  /* ---- driving the kinematic sticks ---- */
+  P.driveAll = () => {
+    for (const g of G) {          // raw targets from the hands
+      if (!g.heldBy) continue;
+      g.tp = g.tp || new THREE.Vector3(); g.tq = g.tq || new THREE.Quaternion();
+      new THREE.Matrix4().multiplyMatrices(g.heldBy.grip.matrixWorld, g.offset).decompose(g.tp, g.tq, new THREE.Vector3());
+    }
+    let bodyMoves = !!C.heldBy;   // is the body target free to move?
+    if (C.heldBy) {
+      if (S.stuck) { if (C.tp.y - torso.translation().y > 0.05) pullOut(); else bodyMoves = false; }   // pull up along the stick to free it
+      if (!S.stuck) {             // the log's top is a virtual surface for the held tip; pressing into it counts as a push
+        const tip = new THREE.Vector3(0, -TIP, 0).applyMatrix4(new THREE.Matrix4().compose(C.tp, C.tq, ONE));
+        const lg = logAt(tip);
+        if (lg && tip.y < lg.top) { S.push = Math.max(S.push, lg.top - tip.y); C.tp.y += lg.top - tip.y; }
+      }
+    }
+    if (bodyMoves || S.stuck) for (const g of rods) {   // a held stick and the held body share any over-reach (a dangling body needs none)
+      if (!g.heldBy) continue;
+      const tM = bodyMoves ? new THREE.Matrix4().compose(C.tp, C.tq, ONE) : bodyM(torso);
+      const end = new THREE.Vector3(0, L, 0).applyMatrix4(new THREE.Matrix4().compose(g.tp, g.tq, ONE));
+      const sh = new THREE.Vector3(...g.sh), side = Math.sign(sh.x), dl = end.clone().applyMatrix4(tM.clone().invert()).sub(sh);
+      const r = Math.min(Math.hypot(dl.x * side, dl.y), REACH_ARM), a = Math.atan2(dl.y, dl.x * side);
+      const lim = sh.clone().add(new THREE.Vector3(side * r * Math.cos(a), r * Math.sin(a), THREE.MathUtils.clamp(dl.z, -0.04, 0.04))).applyMatrix4(tM);
+      const ex = lim.sub(end), share = bodyMoves ? SHARE_ROD : 1;
+      g.tp.addScaledVector(ex, share);
+      if (bodyMoves) C.tp.addScaledVector(ex, -(1 - share));
+    }
+    const k = 1 - Math.exp(-30 * STEP);        // low-pass the targets so mouse steps and hand tremor don't whip the joints
+    for (const g of G) {
+      if (!g.heldBy || (g === C && S.stuck)) { g.sp = null; continue; }
+      if (!g.sp) { g.sp = g.tp.clone(); g.sq = g.tq.clone(); }
+      g.sp.lerp(g.tp, k); g.sq.slerp(g.tq, k);
+      g.body.setNextKinematicTranslation({ x: g.sp.x, y: g.sp.y, z: g.sp.z });
+      g.body.setNextKinematicRotation({ x: g.sq.x, y: g.sq.y, z: g.sq.z, w: g.sq.w });
+    }
+  };
+  return P;
+}
+/* ================= the cast: four archetypes, each with its own silhouette, dress and feel ================= */
+const cone = (r, h, sides, m, x, y, z, rx = 0, ry = 0, rz = 0) => { const o = mesh(new THREE.ConeGeometry(r, h, sides), m, x, y, z); o.rotation.set(rx, ry, rz); return o; };
+const disc = (r, m, x, y, z) => mesh(new THREE.CircleGeometry(r, 18), m, x, y, z);
+const CAST = {
+  rama: () => {          // the Hero: slender, refined (halus), tall crown, composed and precise
+    const gold = std(0xd9b45a, .5);
+    return { name: 'Seri Rama', role: 'Hero', body: std(0x17110d), face: std(0xd9b45a, .6), skirt: std(0x2f6f4f), stripe: std(0xe3b52f), bw: 0.9, damp: 1.3, mass: 1.0,
+      extras: () => [cone(0.048, 0.14, 4, gold, 0, 0.29, 0.002, 0, Math.PI / 4), disc(0.012, gold, -0.064, 0.17, 0.004), disc(0.012, gold, 0.064, 0.17, 0.004),
+                     mesh(new THREE.PlaneGeometry(0.14, 0.014), gold, 0, -0.05, 0.007), disc(0.02, gold, 0, 0.04, 0.007)] };
+  },
+  rawana: () => {        // the Tyrant: broad and heavy (kasar), a fan of faces, fangs, spiked crown
+    const red = std(0x9c2a22, .6), gold = std(0xc9a03a, .5), black = std(0x2a0d0d);
+    return { name: 'Maharaja Rawana', role: 'Tyrant', body: black, face: red, skirt: std(0x6a1414), stripe: gold, bw: 1.55, damp: 0.9, mass: 1.35,
+      extras: () => [disc(0.034, black, -0.07, 0.26, 0.001), disc(0.028, red, -0.07, 0.26, 0.004), disc(0.034, black, 0.07, 0.26, 0.001), disc(0.028, red, 0.07, 0.26, 0.004),
+                     disc(0.03, black, -0.035, 0.31, 0.001), disc(0.025, red, -0.035, 0.31, 0.004), disc(0.03, black, 0.035, 0.31, 0.001), disc(0.025, red, 0.035, 0.31, 0.004),
+                     cone(0.04, 0.1, 5, gold, 0, 0.37, 0.002), cone(0.006, 0.03, 6, std(0xf4efe0), -0.016, 0.142, 0.009, Math.PI), cone(0.006, 0.03, 6, std(0xf4efe0), 0.016, 0.142, 0.009, Math.PI),
+                     disc(0.03, gold, -0.095, 0.09, 0.007), disc(0.03, gold, 0.095, 0.09, 0.007)] };
+  },
+  dogol: () => {         // the Fool: round-bellied servant, huge nose, topknot; loose and floppy
+    const dark = std(0x2a1a10), belly = std(0x4a301c);
+    return { name: 'Pak Dogol', role: 'Fool', body: dark, face: std(0xe8d2a0, .7), skirt: std(0xd98a1d), stripe: std(0x8a3a1a), bw: 1.45, damp: 0.55, mass: 0.9,
+      extras: () => [cone(0.021, 0.065, 10, std(0xe8d2a0, .7), 0.062, 0.165, 0.008, 0, 0, -Math.PI / 2), disc(0.015, dark, -0.04, 0.25, 0), disc(0.011, dark, -0.055, 0.265, 0),
+                     (() => { const o = disc(0.075, belly, 0, -0.03, 0.005); o.scale.y = 1.15; return o; })(), mesh(new THREE.PlaneGeometry(0.02, 0.006), std(0xa83030), 0.03, 0.14, 0.008)] };
+  },
+  siti: () => {          // the Heroine: graceful and delicate, jewelled crown, flowing hair, a rose shawl; gentle and unhurried
+    const gold = std(0xd9b45a, .5), rose = std(0xc4577a, .7), black = std(0x17110d);
+    const hair = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(-0.045, 0.21, -0.003), new THREE.Vector3(-0.085, 0.12, -0.003), new THREE.Vector3(-0.1, -0.01, -0.003), new THREE.Vector3(-0.085, -0.15, -0.003)]), 20, 0.013, 6);
+    const shawl = mesh(new THREE.PlaneGeometry(0.2, 0.026), rose, 0.005, 0.045, 0.008); shawl.rotation.z = -0.75;
+    return { name: 'Siti Dewi', role: 'Heroine', body: black, face: std(0xf0d9a8, .7), skirt: std(0xd96a8a), stripe: gold, bw: 0.85, damp: 1.05, mass: 0.85,
+      extras: () => [mesh(hair, black), cone(0.032, 0.1, 5, gold, 0, 0.275, 0.002), cone(0.018, 0.06, 4, gold, -0.04, 0.255, 0.002, 0, 0, 0.7), cone(0.018, 0.06, 4, gold, 0.04, 0.255, 0.002, 0, 0, -0.7),
+                     disc(0.013, rose, 0.058, 0.2, 0.007), disc(0.008, gold, 0.058, 0.2, 0.009), shawl, mesh(new THREE.PlaneGeometry(0.12, 0.014), gold, 0, -0.06, 0.007),
+                     disc(0.008, gold, -0.02, 0.11, 0.007), disc(0.008, gold, 0, 0.098, 0.007), disc(0.008, gold, 0.02, 0.11, 0.007)] };
+  },
+  hanuman: () => {       // the Trickster: white monkey general, pointed ears, a long curling tail; light and quick
+    const white = std(0xe8e4d8, .8), gold = std(0xd9b45a, .5);
+    const tail = new THREE.TubeGeometry(new THREE.CatmullRomCurve3([new THREE.Vector3(-0.04, -0.11, -0.004), new THREE.Vector3(-0.13, -0.17, -0.004), new THREE.Vector3(-0.2, -0.07, -0.004), new THREE.Vector3(-0.17, 0.07, -0.004), new THREE.Vector3(-0.09, 0.12, -0.004)]), 24, 0.008, 6);
+    return { name: 'Hanuman', role: 'Trickster', body: white, face: std(0xf6f2e4, .7), skirt: std(0xc2501c), stripe: gold, bw: 1.0, damp: 0.8, mass: 0.8,
+      extras: () => [mesh(tail, white), cone(0.02, 0.055, 4, white, -0.05, 0.245, 0, 0, 0, 0.35), cone(0.02, 0.055, 4, white, 0.05, 0.245, 0, 0, 0, -0.35),
+                     (() => { const o = disc(0.026, std(0xf6f2e4, .7), 0.056, 0.155, 0.006); o.scale.x = 1.4; return o; })(), cone(0.03, 0.07, 5, gold, 0, 0.28, 0.002),
+                     disc(0.014, gold, -0.075, 0.07, 0.007), disc(0.014, gold, 0.075, 0.07, 0.007)] };
+  }
+};
+const pA = makePuppet('A', { x: -0.6, z: TZ }, CAST.rama(), LOGS[0]);
+const pB = makePuppet('B', { x: 0.6, z: TZ }, CAST.rawana(), LOGS[0]);
+const pC = makePuppet('C', { x: LOGS[1].cx, z: LOGS[1].cz }, CAST.dogol(), LOGS[1]);
+const pD = makePuppet('D', { x: LOGS[2].cx, z: LOGS[2].cz }, CAST.hanuman(), LOGS[2]);
+const pE = makePuppet('E', { x: 0, z: TZ }, CAST.siti(), LOGS[0]);   // between Rama and Rawana
+const puppets = [pA, pB, pC, pD, pE];
+const resetAll = () => puppets.forEach(p => p.plant());
+
+/* ================= hands ================= */
+function distToSeg(p, a, b) {
+  const ab = b.clone().sub(a), t = THREE.MathUtils.clamp(p.clone().sub(a).dot(ab) / ab.lengthSq(), 0, 1);
+  return a.clone().addScaledVector(ab, t).distanceTo(p);
+}
+class Hand {
+  constructor(grip) { this.grip = grip; this.held = []; this.prev = new THREE.Vector3(); this.vel = new THREE.Vector3(); this.vis = null; this.inside = {}; this.gamepad = null; }
+  track(dt) {
+    this.grip.updateWorldMatrix(true, false);
+    const p = new THREE.Vector3().setFromMatrixPosition(this.grip.matrixWorld);
+    this.vel.lerp(p.clone().sub(this.prev).divideScalar(dt), 0.3); this.prev.copy(p);
+    for (const inst of INST) {     // an empty hand swiped fast into an instrument strikes it
+      const inside = p.distanceTo(inst.pos) < inst.r, was = this.inside[inst.id];
+      this.inside[inst.id] = inside;
+      const speed = this.vel.length();
+      if (inside && !was && this.held.length === 0 && speed > 0.7 && this.vel.dot(inst.pos.clone().sub(p)) > 0) strike(inst, Math.min(1, speed / 3), this);
+    }
+  }
+  grab(slot = 'primary') {     // primary: nearest stick. secondary: every other overlapping stick. Sticks the other hand holds are taken over.
+    if (slot === 'primary' && this.held.some(g => g.slot === 'primary')) return;
+    this.grip.updateWorldMatrix(true, false);
+    const gm = this.grip.matrixWorld, inv = gm.clone().invert(), gp = new THREE.Vector3().setFromMatrixPosition(gm), cands = [];
+    for (const g of ALLG) {
+      if (g.heldBy === this) continue;
+      const bm = bodyM(g.body), d = distToSeg(gp, new THREE.Vector3(...g.a).applyMatrix4(bm), new THREE.Vector3(...g.b).applyMatrix4(bm));
+      if (d <= HAND_REACH) cands.push({ g, bm, d });
+    }
+    cands.sort((x, y) => x.d - y.d);
+    if (!cands.length) {           // no stick in reach: pressing grab on an instrument strikes it
+      for (const inst of INST) if (gp.distanceTo(inst.pos) < inst.r) { strike(inst, 0.8, this); return; }
+    }
+    for (const { g, bm } of slot === 'primary' ? cands.slice(0, 1) : cands) {
+      if (g.heldBy) { const o = g.heldBy; o.held = o.held.filter(x => x !== g); o.vis?.setGrip(o.held.length > 0); }
+      g.heldBy = this; g.slot = slot; g.parked = false; g.offset = inv.clone().multiply(bm);
+      g.body.setBodyType(T.KinematicPositionBased, true);
+      this.held.push(g);
+    }
+    this.vis?.setGrip(this.held.length > 0);
+  }
+  release(silent, slot, only) {
+    const out = only || (slot ? this.held.filter(g => g.slot === slot) : this.held.slice());
+    for (const g of out) {
+      g.heldBy = null;
+      if (g === g.puppet.G[0] && g.puppet.S.stuck) continue;   // stays frozen in the log
+      g.body.setBodyType(T.Dynamic, true);
+      if (!silent) g.body.setLinvel({ x: this.vel.x, y: this.vel.y, z: this.vel.z }, true);
+    }
+    this.held = this.held.filter(g => !out.includes(g)); this.vis?.setGrip(this.held.length > 0);
+  }
+}
+function handVis(color) {
+  const g = new THREE.Group();
+  const core = new THREE.Mesh(new THREE.SphereGeometry(0.02, 16, 12), new THREE.MeshBasicMaterial({ color }));
+  const ring = new THREE.Mesh(new THREE.SphereGeometry(HAND_REACH, 16, 10), new THREE.MeshBasicMaterial({ color, wireframe: true, transparent: true, opacity: 0.25 }));
+  g.add(core, ring); g.setGrip = on => { ring.material.opacity = on ? 0.7 : 0.25; core.scale.setScalar(on ? 1.5 : 1); };
+  return g;
+}
+const colors = [0x4aa8ff, 0xff8a3c];
+const virt = [0, 1].map(i => { const o = new THREE.Object3D(); o.add(handVis(colors[i])); scene.add(o); return o; });
+virt[0].position.set(pA.ox + 0.01, MAIN_TOP + 0.02, TZ); virt[1].position.set(pB.ox + 0.01, MAIN_TOP + 0.02, TZ);
+const hands = virt.map(v => { const h = new Hand(v); h.vis = v.children[0]; return h; });
+const xrGrips = [0, 1].map(i => {
+  const grip = renderer.xr.getControllerGrip(i), ctrl = renderer.xr.getController(i), vis = handVis(colors[i]);
+  grip.add(vis); scene.add(grip, ctrl);
+  ctrl.addEventListener('connected', e => { hands[i].gamepad = e.data && e.data.gamepad || null; });
+  ctrl.addEventListener('squeezestart', () => hands[i].grab('primary')); ctrl.addEventListener('selectstart', () => hands[i].grab('secondary'));
+  ctrl.addEventListener('squeezeend', () => hands[i].release(false, 'primary')); ctrl.addEventListener('selectend', () => hands[i].release(false, 'secondary'));
+  return { grip, vis };
+});
+renderer.xr.addEventListener('sessionstart', () => hands.forEach((h, i) => { h.release(); h.grip = xrGrips[i].grip; h.vis = xrGrips[i].vis; virt[i].visible = false; }));
+renderer.xr.addEventListener('sessionend', () => hands.forEach((h, i) => { h.release(); h.grip = virt[i]; h.vis = virt[i].children[0]; virt[i].visible = true; }));
+
+/* ================= shared safety nets ================= */
+function limitVel() {
+  for (const p of allParts) {
+    if (!p.body.isDynamic()) continue;
+    const l = p.body.linvel(), a = p.body.angvel(), ls = Math.hypot(l.x, l.y, l.z), as = Math.hypot(a.x, a.y, a.z);
+    if (ls > 8) p.body.setLinvel({ x: l.x * 8 / ls, y: l.y * 8 / ls, z: l.z * 8 / ls }, true);
+    if (as > 40) p.body.setAngvel({ x: a.x * 40 / as, y: a.y * 40 / as, z: a.z * 40 / as }, true);
+  }
+}
+function keepJoined() {         // safety net only: re-seat a joint that drifted more than 3 cm
+  for (const k of allLinks) {
+    if (!k.c.isDynamic()) continue;
+    const gap = new THREE.Vector3(...k.aP).applyMatrix4(bodyM(k.p)).sub(new THREE.Vector3(...k.aC).applyMatrix4(bodyM(k.c)));
+    if (gap.length() > 0.03) { gap.multiplyScalar(0.2); const t = k.c.translation(); k.c.setTranslation({ x: t.x + gap.x, y: t.y + gap.y, z: t.z + gap.z }, true); }
+  }
+}
+
+/* damping: one slider scales body drag and the friction in every joint together */
+function setDamping(k) {
+  DAMP = k;
+  for (const p of allParts) { const arm = armBodies.has(p.body); const dm = p.dm || 1; p.body.setAngularDamping((arm ? 12 : 4) * k * dm); p.body.setLinearDamping((arm ? 3 : 0.8) * k * dm); }
+}
+function dampJoints() {         // joint friction: bleeds off a limb's spin relative to what it hangs from
+  const d = 1 - Math.exp(-6 * DAMP * STEP);
+  for (const k of allLinks) {
+    if (!k.c.isDynamic()) continue;
+    const av = k.c.angvel(), ap = k.p.angvel();
+    k.c.setAngvel({ x: av.x - (av.x - ap.x) * d, y: av.y - (av.y - ap.y) * d, z: av.z - (av.z - ap.z) * d }, true);
+  }
+}
+$('damp').oninput = e => { setDamping(+e.target.value); $('dampv').textContent = (+e.target.value).toFixed(1); };
+setDamping(1);
+
+/* ================= instruments: a brass plate (gong) and a small drum, near the player ================= */
+const AU = { ctx: null, master: null, noise: null };
+function audioInit() {          // must run from a user gesture (click, key, VR button)
+  if (typeof AudioContext === 'undefined') return;
+  if (AU.ctx) { if (AU.ctx.state === 'suspended') AU.ctx.resume(); return; }
+  const ctx = AU.ctx = new AudioContext(), comp = ctx.createDynamicsCompressor();
+  AU.master = ctx.createGain(); AU.master.gain.value = 0.9; AU.master.connect(comp); comp.connect(ctx.destination);
+  AU.noise = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.4), ctx.sampleRate);
+  const d = AU.noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+}
+function voice(pos) {           // a spatialised bus so each sound comes from its instrument
+  const ctx = AU.ctx, pan = ctx.createPanner();
+  pan.panningModel = 'HRTF'; pan.distanceModel = 'inverse'; pan.refDistance = 0.6;
+  if (pan.positionX) { pan.positionX.value = pos.x; pan.positionY.value = pos.y; pan.positionZ.value = pos.z; } else pan.setPosition(pos.x, pos.y, pos.z);
+  pan.connect(AU.master); return pan;
+}
+function tone(out, type, f0, f1, t, glide, gain, decay) {   // one oscillator with a pitch glide and an exponential decay
+  const ctx = AU.ctx, o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(Math.max(f1, 1), t + glide);
+  g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+  o.connect(g); g.connect(out); o.start(t); o.stop(t + decay + 0.05);
+}
+function burst(out, t, freq, q, gain, decay, type = 'highpass') {   // a short filtered noise click
+  const ctx = AU.ctx, n = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+  n.buffer = AU.noise; f.type = type; f.frequency.value = freq; f.Q.value = q;
+  g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.0001, t + decay);
+  n.connect(f); f.connect(g); g.connect(out); n.start(t); n.stop(t + decay + 0.02);
+}
+function playGong(v, pos) {     // brass plate: inharmonic partials, each a close pair that beats, long shimmering decay
+  if (!AU.ctx) return;
+  const t = AU.ctx.currentTime, out = voice(pos), base = 330 * (0.985 + Math.random() * 0.03);
+  for (const [r, g, d] of [[1, 1, 3.2], [1.51, 0.6, 2.6], [2.09, 0.5, 2.0], [2.63, 0.35, 1.5], [3.4, 0.25, 1.1], [4.45, 0.15, 0.8], [5.9, 0.1, 0.5]])
+    for (const det of [0, 1.7]) tone(out, 'sine', base * r * 1.03 + det, base * r + det, t, 0.18, v * g * 0.13, d);
+  burst(out, t, 2500, 0.7, v * 0.35, 0.05);
+}
+function playDrum(v, pos) {     // small skin drum: a fast downward pitch sweep, a short overtone and a slap
+  if (!AU.ctx) return;
+  const t = AU.ctx.currentTime, out = voice(pos), k = 0.95 + Math.random() * 0.1;
+  tone(out, 'sine', 230 * k, 105 * k, t, 0.09, v * 0.9, 0.34);
+  tone(out, 'triangle', 340 * k, 170 * k, t, 0.07, v * 0.4, 0.14);
+  burst(out, t, 1700, 0.8, v * 0.5, 0.06, 'bandpass');
+}
+const _lp = new THREE.Vector3(), _lq = new THREE.Quaternion(), _lf = new THREE.Vector3(), _lu = new THREE.Vector3();
+function updateListener() {     // sound follows the player's head
+  if (!AU.ctx) return;
+  const c = renderer.xr.isPresenting ? renderer.xr.getCamera() : camera, L = AU.ctx.listener;
+  c.getWorldPosition(_lp); c.getWorldQuaternion(_lq); _lf.set(0, 0, -1).applyQuaternion(_lq); _lu.set(0, 1, 0).applyQuaternion(_lq);
+  if (L.positionX) { L.positionX.value = _lp.x; L.positionY.value = _lp.y; L.positionZ.value = _lp.z; L.forwardX.value = _lf.x; L.forwardY.value = _lf.y; L.forwardZ.value = _lf.z; L.upX.value = _lu.x; L.upY.value = _lu.y; L.upZ.value = _lu.z; }
+  else { L.setPosition(_lp.x, _lp.y, _lp.z); L.setOrientation(_lf.x, _lf.y, _lf.z, _lu.x, _lu.y, _lu.z); }
+}
+const brass = new THREE.MeshStandardMaterial({ color: 0xc9a03a, metalness: 0.7, roughness: 0.32, emissive: 0x000000, side: THREE.DoubleSide });
+const INST = [];
+function makePlate(x, y, z) {   // y = height of the plate's centre. Wooden frame, brass plate on two cords, facing the player
+  const root = new THREE.Group(); root.position.set(x, 0, z);
+  const h = y + 0.23, bar = y + 0.21;
+  for (const px of [-0.16, 0.16]) root.add(mesh(new THREE.CylinderGeometry(0.013, 0.015, h, 10), M.wood, px, h / 2, 0));
+  const cross = mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.36, 10), M.wood, 0, bar, 0); cross.rotation.z = Math.PI / 2; root.add(cross);
+  const swing = new THREE.Group(); swing.position.set(0, bar, 0); root.add(swing);   // pivots at the crossbar
+  for (const cx of [-0.05, 0.05]) swing.add(mesh(new THREE.CylinderGeometry(0.002, 0.002, 0.12, 4), M.leather, cx, -0.06, 0));
+  const plate = mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.008, 40), brass, 0, -0.21, 0); plate.rotation.x = Math.PI / 2; swing.add(plate);
+  const boss = mesh(new THREE.SphereGeometry(0.03, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), brass, 0, -0.21, 0.004); boss.rotation.x = Math.PI / 2; swing.add(boss);
+  scene.add(root);
+  return { id: 'plate', kind: 'gong', root, swing, mat: brass, pos: new THREE.Vector3(x, y, z), r: 0.12, cool: 0, t: 9, amp: 0, dir: 1 };
+}
+function makeDrum(x, y, z) {    // small barrel drum on a three-legged stool, skin tilted toward the player
+  const root = new THREE.Group(); root.position.set(x, 0, z);
+  for (let i = 0; i < 3; i++) { const a = i * 2.094 + 0.5; const leg = mesh(new THREE.CylinderGeometry(0.012, 0.016, y - 0.07, 8), M.wood, Math.cos(a) * 0.08, (y - 0.07) / 2, Math.sin(a) * 0.08); root.add(leg); }
+  const drum = new THREE.Group(); drum.position.set(0, y, 0); drum.rotation.x = 0.35; root.add(drum);
+  drum.add(mesh(new THREE.CylinderGeometry(0.1, 0.075, 0.16, 28), std(0x6a3b1d), 0, -0.04, 0));
+  const skinMat = std(0xe8dcc0, 0.9); skinMat.emissive = new THREE.Color(0x000000);
+  const skin = mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.008, 32), skinMat, 0, 0.044, 0); drum.add(skin);
+  const rim = mesh(new THREE.TorusGeometry(0.105, 0.007, 8, 32), std(0x3a2616), 0, 0.046, 0); rim.rotation.x = Math.PI / 2; drum.add(rim);
+  scene.add(root);
+  const top = new THREE.Vector3(0, 0.044, 0).applyEuler(drum.rotation).add(new THREE.Vector3(x, y, z));
+  return { id: 'drum', kind: 'drum', root, swing: drum, skin, mat: skinMat, pos: top, r: 0.12, cool: 0, t: 9, amp: 0, dir: 1 };
+}
+INST.push(makePlate(-0.38, 0.2, -0.22), makeDrum(0.38, 0.2, -0.22));   // plate at the player's left, drum at the right
+function strike(inst, v, hand) {
+  if (inst.cool > 0) return;
+  inst.cool = 0.12; inst.t = 0; inst.amp = v; inst.dir = hand && hand.vel.z < 0 ? 1 : -1;
+  audioInit(); (inst.kind === 'gong' ? playGong : playDrum)(0.35 + 0.65 * v, inst.pos);
+  try { const a = hand && hand.gamepad && hand.gamepad.hapticActuators && hand.gamepad.hapticActuators[0]; if (a && a.pulse) a.pulse(0.25 + 0.5 * v, 45); } catch (e) { /* no haptics */ }
+}
+function updateInstruments(dt) {   // visual response: the plate swings and glows, the skin dips and flashes
+  for (const i of INST) {
+    i.cool = Math.max(0, i.cool - dt); i.t += dt;
+    const decay = Math.exp(-(i.kind === 'gong' ? 1.3 : 7) * i.t), wob = Math.sin(i.t * (i.kind === 'gong' ? 10 : 40));
+    if (i.kind === 'gong') { i.swing.rotation.x = i.dir * i.amp * 0.3 * decay * wob; i.swing.rotation.z = i.amp * 0.05 * decay * Math.sin(i.t * 7); i.mat.emissive.setRGB(0.5 * i.amp * Math.exp(-5 * i.t), 0.35 * i.amp * Math.exp(-5 * i.t), 0.1 * i.amp * Math.exp(-5 * i.t)); }
+    else { i.skin.scale.y = 1 - 0.8 * i.amp * decay * Math.max(0, wob); i.mat.emissive.setRGB(0.35 * i.amp * Math.exp(-9 * i.t), 0.3 * i.amp * Math.exp(-9 * i.t), 0.2 * i.amp * Math.exp(-9 * i.t)); }
+  }
+}
+
+/* ================= VR button ================= */
+const vrBtn = document.createElement('button');
+Object.assign(vrBtn.style, { position: 'fixed', bottom: 'calc(20px + env(safe-area-inset-bottom,0px))', left: '50%', transform: 'translateX(-50%)', padding: '10px 18px', zIndex: 5, background: '#e0a040', color: '#1c0f06', border: '1px solid #a9723a', font: 'inherit' });
+vrBtn.textContent = 'ENTER VR';
+let xrSession = null;
+const vrOff = t => { vrBtn.textContent = t; vrBtn.disabled = true; };
+if (navigator.xr) navigator.xr.isSessionSupported('immersive-vr').then(ok => { if (!ok) vrOff('VR NOT SUPPORTED'); }).catch(() => vrOff('VR NOT AVAILABLE')); else vrOff('VR NOT AVAILABLE');
+vrBtn.onclick = async () => {
+  try {
+    audioInit();
+    if (xrSession) { await xrSession.end(); return; }
+    const s = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+    xrSession = s; s.addEventListener('end', () => { xrSession = null; vrBtn.textContent = 'ENTER VR'; });
+    await renderer.xr.setSession(s); vrBtn.textContent = 'EXIT VR';
+  } catch (e) { xrSession = null; vrBtn.textContent = 'VR error: ' + (e && e.message); }
+};
+document.body.appendChild(vrBtn);
+
+/* ================= desktop input ================= */
+let active = 0, planeZ = TZ;
+const ray = new THREE.Raycaster(), plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), hit = new THREE.Vector3();
+const setActive = i => { active = i; [0, 1].forEach(k => $('b' + k).setAttribute('aria-pressed', String(k === i))); };
+const has = (h, s) => h.held.some(g => g.slot === s);
+const togglePrimary = h => has(h, 'primary') ? h.release(false, 'primary') : h.grab('primary');
+const toggleSecondary = h => has(h, 'secondary') ? h.release(false, 'secondary') : h.grab('secondary');
+const cv = renderer.domElement;
+cv.addEventListener('pointermove', e => {
+  if (renderer.xr.isPresenting) return;
+  ray.setFromCamera({ x: (e.clientX / innerWidth) * 2 - 1, y: -(e.clientY / innerHeight) * 2 + 1 }, camera); plane.constant = -planeZ;
+  if (ray.ray.intersectPlane(plane, hit)) virt[active].position.set(hit.x, Math.max(0.05, hit.y), planeZ);
+});
+cv.addEventListener('contextmenu', e => e.preventDefault());
+cv.addEventListener('pointerdown', e => { audioInit(); const h = hands[active]; e.button === 2 ? toggleSecondary(h) : togglePrimary(h); });
+cv.addEventListener('wheel', e => { planeZ = THREE.MathUtils.clamp(planeZ - e.deltaY * 0.001, -0.75, 0.35); virt[active].position.z = planeZ; }, { passive: true });
+addEventListener('keydown', e => {
+  audioInit();
+  if (e.key === 'Tab') { e.preventDefault(); setActive(1 - active); }
+  else if (e.code === 'Space') { e.preventDefault(); toggleSecondary(hands[active]); }
+  else if (e.key === '1') setActive(0); else if (e.key === '2') setActive(1);
+  else if (e.key.toLowerCase() === 'r') resetAll();
+});
+$('b0').onclick = () => setActive(0); $('b1').onclick = () => setActive(1); $('reset').onclick = resetAll;
+addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+/* ================= loop ================= */
+resetAll();
+const clock = new THREE.Clock(); let acc = 0;
+renderer.setAnimationLoop(() => {
+  try {
+    const dt = Math.min(clock.getDelta(), 1 / 30);
+    hands.forEach(h => h.track(Math.max(dt, 1e-3)));
+    puppets.forEach(p => p.stickLogic(Math.max(dt, 1e-3)));
+    updateInstruments(dt); updateListener();
+    acc += dt;
+    for (let n = 0; acc >= STEP && n < 8; n++, acc -= STEP) { puppets.forEach(p => p.driveAll()); limitVel(); world.step(); keepJoined(); dampJoints(); }
+    for (const p of allParts) { const t = p.body.translation(), r = p.body.rotation(); p.root.position.set(t.x, t.y, t.z); p.root.quaternion.set(r.x, r.y, r.z, r.w); }
+    hands.forEach((h, i) => { $('s' + i).textContent = h.held.length ? h.held.map(g => g.puppet.name + ' · ' + g.name + (g.slot === 'secondary' ? ' (trigger)' : ' (squeeze)')).join(' + ') : 'empty'; });
+  } catch (e) { console.error(e); dbgText('frame error: ' + (e && e.message)); }
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
