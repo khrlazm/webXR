@@ -1,0 +1,649 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>The Glass Bead Game</title>
+<meta name="claude:search" content="A 3D three.js lattice of 27 glowing spheres with swirling interiors on black, joined by bendy threads that lean toward nearby beads, which drift, chime in tintinnabuli style, work in WebXR with hand tracking, change color, swap places, twist and weave. The whole cube spins according to its color arrangement.">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#000;--ink:#eef0ff;--line:#3a3d55;--chip:#0d0e16;color-scheme:dark;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:14px "Bricolage Grotesque",system-ui,sans-serif;display:flex;flex-direction:column}
+header{padding:14px 16px 0}
+h1{margin:0;font-size:24px}
+#op{min-height:1.4em;margin:2px 0}
+#view{flex:1;min-height:0;position:relative}
+canvas{position:absolute;inset:0;touch-action:none}
+#panel{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px 14px;padding:12px 16px 16px;max-height:36vh;overflow-y:auto;border-top:1px solid var(--line)}
+fieldset{border:1px solid var(--line);border-radius:14px;margin:0;padding:6px 12px 12px;min-width:0}
+legend{padding:0 6px;font-weight:700;font-size:11px;letter-spacing:.08em;text-transform:uppercase;opacity:.75}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.sl{display:grid;grid-template-columns:92px 1fr 40px;gap:8px;align-items:center;margin-top:10px}
+.sl output{opacity:.7;text-align:right;font-variant-numeric:tabular-nums}
+button[aria-pressed="true"]{border-color:#8f9bff}
+button[aria-pressed="false"]{opacity:.45;text-decoration:line-through}
+#xr{position:absolute;z-index:2;left:50%;bottom:14px;transform:translateX(-50%);display:flex;gap:12px;align-items:center;background:var(--chip);border:1px solid var(--line);border-radius:28px;padding:6px 8px 6px 16px}
+#enterxr{font-weight:700;border-radius:22px;padding:9px 18px}
+#enterxr:disabled{opacity:.5}
+#arui{position:fixed;inset:0;display:none;flex-direction:column;justify-content:flex-end;pointer-events:none;background:transparent;color:#fff}
+#arui .arbar{pointer-events:auto;margin:12px 12px calc(12px + env(safe-area-inset-bottom,0px));padding:10px 12px;border-radius:20px;background:rgba(10,12,24,.74);display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+#arhint{flex-basis:100%}
+button{font:inherit;color:inherit;background:var(--chip);border:1px solid var(--line);border-radius:20px;padding:7px 13px;cursor:pointer}
+label{display:flex;gap:6px;align-items:center}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+</head>
+<body>
+<header><h1>The Glass Bead Game</h1><p id="op">Drag to look around, scroll or pinch to zoom. Sound starts on your first click or tap.</p></header>
+<div id="view"><div id="xr" role="group" aria-label="Immersive mode"><label><input type="radio" name="xrmode" value="immersive-vr" checked> VR</label><label><input type="radio" name="xrmode" value="immersive-ar"> AR / MR</label><button id="openfull" hidden>Open full page</button><button id="enterxr" disabled>Enter XR</button></div></div>
+<section id="panel" aria-label="Controls">
+<fieldset><legend>Operations</legend>
+<div class="row"><button data-op="swap">Transpose</button><button data-op="rotate">Rotate slice</button><button data-op="weave">Weave</button><button data-op="twist">Twist</button><button data-op="mirror">Mirror</button></div>
+<div class="row"><button id="pause">Pause</button></div>
+<label class="sl"><span>Speed</span><input id="speed" type="range" min="0.25" max="3" step="0.25" value="1"><output></output></label>
+</fieldset>
+<fieldset><legend>Shaders</legend>
+<div class="row" role="group" aria-label="Glass layers"><button data-layer="uSwirl" aria-pressed="true">Swirl</button><button data-layer="uCore" aria-pressed="true">Core</button><button data-layer="uRim" aria-pressed="true">Rim</button><button data-layer="uSpeck" aria-pressed="true">Speckles</button><button data-layer="uRefl" aria-pressed="true">Reflections</button></div>
+<label class="sl"><span>Swirl ↔ Core</span><input id="blend" type="range" min="0" max="1" step="0.01" value="0.5"><output></output></label>
+<label class="sl"><span>Swirl depth</span><input id="depth" type="range" min="0.05" max="0.75" step="0.01" value="0.42"><output></output></label>
+</fieldset>
+<fieldset><legend>Output</legend>
+<div class="row"><button id="bloom" aria-pressed="true">Bloom</button><button id="sound" aria-pressed="true">Sound</button></div>
+</fieldset>
+</section>
+<div id="arui"><div class="arbar"><span id="arhint">Move your phone, then tap a surface to place the lattice.</span><button id="arplace">Place</button><button id="armove">Next move</button><label>Size <input id="arsize" type="range" min="0.08" max="0.4" step="0.01" value="0.16"></label><button id="arexit">Exit</button></div></div>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {EffectComposer} from 'three/addons/postprocessing/EffectComposer.js';
+import {RenderPass} from 'three/addons/postprocessing/RenderPass.js';
+import {UnrealBloomPass} from 'three/addons/postprocessing/UnrealBloomPass.js';
+import {OutputPass} from 'three/addons/postprocessing/OutputPass.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+
+const view=document.getElementById('view'), label=document.getElementById('op');
+const scene=new THREE.Scene(), camera=new THREE.PerspectiveCamera(40,1,.1,100);
+camera.position.set(5,4,9);
+const renderer=new THREE.WebGLRenderer({antialias:true,alpha:true});
+renderer.xr.enabled=true;
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.75));
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+scene.background=new THREE.Color(0x000000);
+// studio reflections for the glass; the visible background stays black
+scene.environment=new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(),.04).texture;
+scene.environmentIntensity=.55;
+const key=new THREE.DirectionalLight(0xffffff,2); key.position.set(3,5,6); scene.add(key); // glints for the flecks
+const composer=new EffectComposer(renderer,new THREE.WebGLRenderTarget(1,1,{type:THREE.HalfFloatType,samples:4}));
+composer.setPixelRatio(renderer.getPixelRatio());
+composer.addPass(new RenderPass(scene,camera));
+const bloom=new UnrealBloomPass(new THREE.Vector2(1,1),.45,.5,.55);
+composer.addPass(bloom);
+const bloomBtn=document.getElementById('bloom');
+bloomBtn.onclick=()=>{
+  bloom.enabled=!bloom.enabled;
+  bloomBtn.setAttribute('aria-pressed',bloom.enabled);
+};
+composer.addPass(new OutputPass());
+view.appendChild(renderer.domElement);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true; controls.enablePan=false;
+new ResizeObserver(()=>{
+  if(renderer.xr.isPresenting) return;
+  const w=view.clientWidth,h=view.clientHeight;
+  renderer.setSize(w,h); composer.setSize(w,h); camera.aspect=w/h;
+  camera.zoom=Math.min(1,w/h*1.1); camera.updateProjectionMatrix();
+}).observe(view);
+
+const lattice=new THREE.Group(); scene.add(lattice);
+const S=1.5, R=[-1,0,1], rnd=n=>Math.floor(Math.random()*n), pick=a=>a[rnd(a.length)];
+
+
+// beads: spheres with a swirl relief ray-marched below the surface (parallax occlusion)
+const RAD=.38, geo=new THREE.SphereGeometry(RAD,48,32), time={value:0};
+const interiorDecl=`
+uniform vec3 uColor; uniform float uTime, uSeed;
+uniform float uSwirl, uCore, uRim, uSpeck, uRefl, uBlend, uDepth;
+varying vec3 vPos, vCam;
+float swirl(vec3 d){
+  float t=uTime*.35+uSeed;
+  float a=d.y*3.2+sin(d.x*2.+t)*.8;
+  d.xz=mat2(cos(a),-sin(a),sin(a),cos(a))*d.xz;
+  d+=.35*sin(d.yzx*4.+t);
+  return pow(.5+.5*sin(d.x*7.+d.z*4.+d.y*3.-t*2.),3.);
+}
+float gap(vec3 q){ return (1.-length(q)) - uDepth*(1.-swirl(normalize(q))); }
+`;
+const interiorMain=`
+{
+  // the view ray bends on entering the glass (IOR 1.5)
+  vec3 dir=refract(normalize(vPos-vCam), normalize(vPos), 1./1.5), q=vPos, prev=q;
+  float g=gap(q), pg=g;
+  for(int i=0;i<40;i++){
+    if(g>=0.) break;
+    prev=q; pg=g; q+=dir*.03; g=gap(q);
+  }
+  if(g>=0. && g!=pg) q=mix(prev,q,clamp(-pg/(g-pg),0.,1.));
+  float v=swirl(normalize(q)), depth=clamp(1.-length(q),0.,1.);
+  // Beer-Lambert absorption tints deeper light; Fresnel takes its share at the surface
+  // gradient ramp: bead color at the rim, shifting to a second hue toward the core
+  vec3 core=uColor.brg;
+  float rc=length(cross(vPos,dir)); // how close the view ray passes to the centre
+  float ramp=max(smoothstep(.02,.34,depth), 1.-smoothstep(.2,.75,rc));
+  // slider: 0 = swirl only, .5 = both at full, 1 = core only
+  float sw=uSwirl*clamp(2.-2.*uBlend,0.,1.), cw=uCore*clamp(2.*uBlend,0.,1.);
+  vec3 tint=mix(uColor,core,ramp*cw);
+  vec3 absorb=exp(-(1.-tint)*depth*2.5);
+  float F=.04+.96*pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),5.);
+  float spread=mix(14.,4.,clamp(2.*uBlend-1.,0.,1.)); // the core swells as the swirl fades
+  totalEmissiveRadiance+=(tint*(.07+1.7*v)*absorb*sw+core*exp(-rc*rc*spread)*.9*cw)*(1.-F);
+  float rim=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.); // stylized rim in the core color
+  totalEmissiveRadiance+=core*rim*.25*uRim;
+  // speckles: random round flecks fixed to the surface, so they turn with the bead
+  vec3 sp=vPos*14., id=floor(sp);
+  float h=fract(sin(dot(id,vec3(12.9898,78.233,37.719))+uSeed)*43758.5453);
+  vec3 off=.25+.5*fract(h*vec3(13.1,71.7,113.3));
+  float fleck=uSpeck*step(.55,h)*(1.-smoothstep(.14,.28,length(fract(sp)-off)));
+  // each fleck has its own reflectance and roughness, from dull grain to mirror glint
+  float spec=fract(h*31.7), gloss=fract(h*57.3);
+  metalnessFactor=fleck;
+  diffuseColor.rgb=mix(core,vec3(1.),.6)*mix(.08,1.,spec*spec)*fleck;
+  roughnessFactor=mix(roughnessFactor,mix(.05,.55,gloss),fleck);
+  totalEmissiveRadiance*=1.-.85*fleck; // so the reflection, not self-light, defines a fleck
+}`;
+// one shared switch per shader layer, so a button flips all 27 beads at once
+const layers={uSwirl:{value:1},uCore:{value:1},uRim:{value:1},uSpeck:{value:1},uRefl:{value:1},uBlend:{value:.5},uDepth:{value:.42}};
+document.getElementById('depth').oninput=e=>{layers.uDepth.value=+e.target.value;};
+document.getElementById('blend').oninput=e=>{layers.uBlend.value=+e.target.value;};
+document.querySelectorAll('[data-layer]').forEach(btn=>btn.onclick=()=>{
+  const u=layers[btn.dataset.layer]; u.value=1-u.value;
+  btn.setAttribute('aria-pressed',!!u.value);
+});
+function glass(color){
+  const mat=new THREE.MeshPhysicalMaterial({color:0x000000,roughness:.06,metalness:0,ior:1.5});
+  mat.uniforms={uColor:{value:color},uTime:time,uSeed:{value:Math.random()*20},...layers};
+  mat.onBeforeCompile=shader=>{
+    Object.assign(shader.uniforms,mat.uniforms);
+    shader.vertexShader=shader.vertexShader
+      .replace('#include <common>','#include <common>\nvarying vec3 vPos, vCam;')
+      .replace('#include <project_vertex>',`#include <project_vertex>
+  vPos=position/${RAD};
+  vCam=(inverse(modelMatrix)*vec4(cameraPosition,1.)).xyz/${RAD};`);
+    shader.fragmentShader=shader.fragmentShader
+      .replace('#include <common>','#include <common>'+interiorDecl)
+      .replace('#include <lights_fragment_end>','#include <lights_fragment_end>\nreflectedLight.directSpecular*=uRefl; reflectedLight.indirectSpecular*=uRefl;')
+      .replace('#include <emissivemap_fragment>','#include <emissivemap_fragment>'+interiorMain);
+  };
+  return mat;
+}
+const hues=[...Array(27).keys()].map(i=>i/27).sort(()=>Math.random()-.5);
+const beads=[];
+for(const x of R)for(const y of R)for(const z of R){
+  const h=hues[beads.length];
+  const color=new THREE.Color().setHSL(h,.85,.55);
+  const mat=glass(color);
+  const mesh=new THREE.Mesh(geo,mat);
+  mesh.rotation.set(Math.random()*3,Math.random()*3,0);
+  const pos=new THREE.Vector3(x,y,z);
+  mesh.position.copy(pos).multiplyScalar(S);
+  lattice.add(mesh);
+  beads.push({mesh,pos,hue:h,target:color.clone(),timer:1+Math.random()*5,base:pos.clone(),off:new THREE.Vector3(),vel:new THREE.Vector3(),seed:Math.random()*20});
+}
+
+const AX=[new THREE.Vector3(1,0,0),new THREE.Vector3(0,1,0),new THREE.Vector3(0,0,1)];
+const names='XYZ';
+
+// each operation returns {text, paths: [bead, t => position]}
+const ops={
+  swap(){
+    const pool=[...beads];
+    for(let i=pool.length-1;i>0;i--){const j=rnd(i+1);[pool[i],pool[j]]=[pool[j],pool[i]];}
+    const pairs=1+rnd(13); // 2 to 26 beads
+    const path=(from,to,h)=>{
+      const d=to.clone().sub(from);
+      let n=d.clone().cross(AX[1]); if(n.lengthSq()<.01) n=d.clone().cross(AX[0]);
+      n.normalize();
+      return t=>from.clone().lerp(to,t).addScaledVector(n,Math.sin(Math.PI*t)*h);
+    };
+    const paths=[];
+    for(let i=0;i<pairs;i++){
+      const a=pool[2*i], b=pool[2*i+1], p=a.pos.clone(), q=b.pos.clone();
+      const h=.3+Math.random()*.7; // varied arc heights reduce collisions
+      paths.push([a,path(p,q,h)],[b,path(q,p,h)]);
+    }
+    return {text:`Transposition: ${pairs*2} beads trade places in pairs`,paths};
+  },
+  rotate(){
+    const i=rnd(3), k=pick(R), ang=pick([-1,1,2])*Math.PI/2;
+    return {text:`Rotation: one slice turns about ${names[i]}`,
+      paths:beads.filter(b=>b.pos.getComponent(i)===k).map(b=>{const p=b.pos.clone();return [b,t=>p.clone().applyAxisAngle(AX[i],ang*t)];})};
+  },
+  twist(){
+    const i=rnd(3), dir=pick([-1,1]);
+    return {text:`Twist: three layers shear about ${names[i]}`,
+      paths:beads.map(b=>{const p=b.pos.clone(), ang=dir*p.getComponent(i)*Math.PI/2;return [b,t=>p.clone().applyAxisAngle(AX[i],ang*t)];})};
+  },
+  weave(){
+    const n=rnd(3), u=(n+1)%3, v=(n+2)%3, k=pick(R);
+    return {text:`Weave: alternating rows slide past each other across ${names[n]}`,
+      paths:beads.filter(b=>b.pos.getComponent(n)===k).map(b=>{
+        const p=b.pos.clone(), dir=p.getComponent(v)===0?-1:1;
+        const end=p.clone(); end.setComponent(u,(p.getComponent(u)+dir+4)%3-1);
+        const wraps=Math.abs(end.getComponent(u)-p.getComponent(u))>1;
+        return [b,t=>{const r=p.clone().lerp(end,t);
+          r.setComponent(n,k+(wraps?.8*dir*Math.sin(Math.PI*t):.25*dir*Math.sin(2*Math.PI*t)));return r;}];
+      })};
+  },
+  mirror(){
+    const i=rnd(3), j=(i+1)%3;
+    return {text:`Mirror: the lattice reflects along ${names[i]}`,
+      paths:beads.filter(b=>b.pos.getComponent(i)!==0).map(b=>{
+        const p=b.pos.clone(), c=p.getComponent(i);
+        return [b,t=>{const r=p.clone();
+          r.setComponent(i,c*Math.cos(Math.PI*t));
+          r.setComponent(j,p.getComponent(j)+c*.45*Math.sin(Math.PI*t));return r;}];
+      })};
+  }
+};
+
+let move=null, wait=1.2, paused=false, queued=null, last='';
+function start(name){
+  if(!name){do name=pick(Object.keys(ops)); while(name===last);}
+  last=name; move={...ops[name](),t:0}; label.textContent=move.text;
+}
+
+// Spin comes from the arrangement: each bead weighs on its site according to its hue
+const D=new THREE.Vector3(), E=new THREE.Vector3(), want=new THREE.Vector3(), spin=new THREE.Vector3(0,.15,0);
+function spinFromColors(){
+  D.set(0,0,0); E.set(0,0,0);
+  for(const b of beads){
+    D.addScaledVector(b.pos,Math.cos(b.hue*Math.PI*2));
+    E.addScaledVector(b.pos,Math.sin(b.hue*Math.PI*2));
+  }
+  const strength=Math.min(1,(D.length()+E.length())/12);
+  want.crossVectors(D,E).multiplyScalar(.15).add(D).normalize().multiplyScalar(.1+.45*strength);
+}
+
+document.querySelectorAll('[data-op]').forEach(btn=>btn.onclick=()=>{queued=btn.dataset.op;wait=0;paused=false;pauseBtn.textContent='Pause';});
+const pauseBtn=document.getElementById('pause'), speed=document.getElementById('speed');
+pauseBtn.onclick=()=>{paused=!paused;pauseBtn.textContent=paused?'Play':'Pause';};
+if(matchMedia('(prefers-reduced-motion: reduce)').matches) pauseBtn.click();
+
+// soft collisions: overlapping beads shove each other along a noisy normal, then spring back to their path
+const N=new THREE.Vector3(), J=new THREE.Vector3();
+const wave=(t,s)=>.5*(Math.sin(t*7.3+s)+Math.sin(t*12.9+s*2.7));
+function bump(dt){
+  const t=time.value;
+  for(let i=0;i<27;i++)for(let j=i+1;j<27;j++){
+    const A=beads[i], B=beads[j];
+    N.subVectors(A.mesh.position,B.mesh.position);
+    const overlap=RAD*2.15-N.length();
+    if(overlap<=0) continue;
+    const s=A.seed+B.seed;
+    N.normalize().addScaledVector(J.set(wave(t,s),wave(t,s+2),wave(t,s+4)),.8).normalize().multiplyScalar(overlap*14*dt);
+    A.vel.add(N); B.vel.sub(N);
+  }
+  for(const b of beads){
+    b.vel.addScaledVector(b.off,-30*dt).multiplyScalar(Math.exp(-4*dt));
+    b.off.addScaledVector(b.vel,dt).clampLength(0,.25);
+    const d=b.seed, w=t*.12;
+    b.mesh.position.copy(b.base).multiplyScalar(S).add(b.off).add(J.set(wave(w,d),wave(w,d*2+1),wave(w,d*3+2)).multiplyScalar(.06));
+    b.mesh.position.add(J.set(wave(t*.8,d*5),wave(t*.8,d*7+1),wave(t*.8,d*11+3)).multiplyScalar(.025)); // wiggle
+  }
+}
+
+// Sound: a quiet drone, plus a tintinnabuli line read from the lattice
+let actx, bus, soundOn=true, beat=0, step=0, m=0;
+function initAudio(){
+  actx=new (window.AudioContext||window.webkitAudioContext)();
+  bus=actx.createGain(); bus.connect(actx.destination);
+  const verb=actx.createConvolver(), ir=actx.createBuffer(2,actx.sampleRate*4,actx.sampleRate), wet=actx.createGain();
+  for(let c=0;c<2;c++){const d=ir.getChannelData(c); for(let i=0;i<d.length;i++) d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,3);}
+  verb.buffer=ir; wet.gain.value=.35; verb.connect(wet).connect(bus); bus.verb=verb;
+  for(const [f,g] of [[55,.035],[82.5,.018],[110.3,.022],[165.2,.008],[220.5,.005]]){
+    const o=actx.createOscillator(), a=actx.createGain(), l=actx.createOscillator(), depth=actx.createGain();
+    o.frequency.value=f; a.gain.value=g; l.frequency.value=.03+Math.random()*.09; depth.gain.value=g*.6;
+    l.connect(depth).connect(a.gain); o.connect(a).connect(bus); o.start(); l.start();
+  }
+}
+function bell(deg,level){
+  const semi=[0,2,3,5,7,8,10][((deg%7)+7)%7]+12*Math.floor(deg/7), f=220*Math.pow(2,semi/12), now=actx.currentTime;
+  for(const [ratio,amp,len] of [[1,1,4],[2,.25,2.5],[3,.08,1.2]]){
+    const o=actx.createOscillator(), a=actx.createGain();
+    o.frequency.value=f*ratio;
+    a.gain.setValueAtTime(0,now); a.gain.linearRampToValueAtTime(level*amp,now+.02);
+    a.gain.exponentialRampToValueAtTime(.0001,now+len);
+    o.connect(a); a.connect(bus); a.connect(bus.verb); o.start(now); o.stop(now+len);
+  }
+}
+// sites are walked in a snake path; the hue found there is the melody's next goal
+const sites=[];
+for(const y of R)for(const z of R)for(const x of R) sites.push([x*(z===0?-1:1),y,z*(y===0?-1:1)]);
+function chant(){
+  const [x,y,z]=sites[step%27], rest=step%4===3;
+  if(rest){step++; return;}
+  const i=step-Math.floor(step/4), site=sites[i%27];
+  const b=beads.find(b=>b.pos.x===site[0]&&b.pos.y===site[1]&&b.pos.z===site[2]);
+  step++;
+  if(!b) return;
+  m+=Math.sign(Math.floor(b.hue*8)-m); // M-voice: stepwise
+  const dir=b.pos.y||(i%2?1:-1); // upper layer sounds above, lower below
+  let tv=m+dir; while(![0,2,4].includes(((tv%7)+7)%7)) tv+=dir; // T-voice: A minor triad
+  bell(m,.07); bell(tv,.045); b.pulse=1;
+}
+const soundBtn=document.getElementById('sound');
+// sound defaults to on; browsers only allow audio after a gesture, so it starts with the first one
+const wake=()=>{ if(!soundOn) return; if(!actx) initAudio(); actx.resume(); };
+for(const ev of ['pointerdown','keydown','touchstart']) addEventListener(ev,wake,{once:true});
+soundBtn.onclick=()=>{
+  soundOn=!soundOn; soundBtn.setAttribute('aria-pressed',soundOn);
+  if(soundOn){ if(!actx) initAudio(); actx.resume(); } else if(actx) actx.suspend();
+};
+
+// WebXR: bloom can't run in the headset, so a soft shell around each bead stands in for the glow
+const stage=new THREE.Group(); scene.add(stage); stage.add(lattice);
+const haloGeo=new THREE.SphereGeometry(RAD*1.35,24,16);
+const halos=beads.map(b=>{
+  const h=new THREE.Mesh(haloGeo,new THREE.ShaderMaterial({
+    uniforms:{uColor:b.mesh.material.uniforms.uColor},
+    vertexShader:`varying vec3 vN,vV; void main(){ vec4 mv=modelViewMatrix*vec4(position,1.); vN=normalMatrix*normal; vV=-mv.xyz; gl_Position=projectionMatrix*mv; }`,
+    fragmentShader:`uniform vec3 uColor; varying vec3 vN,vV; void main(){ gl_FragColor=vec4(uColor,.45*pow(abs(dot(normalize(vN),normalize(vV))),3.));
+#include <tonemapping_fragment>
+#include <colorspace_fragment>
+}`,
+    side:THREE.BackSide,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending}));
+  h.visible=false; b.mesh.add(h); return h;
+});
+// handheld AR (Android Chrome): a hit-test reticle lets you tap a surface to put the lattice there
+let handheld=false, placing=false, hitSource=null;
+const arUI=document.getElementById('arui'), arHint=document.getElementById('arhint'), sizeIn=document.getElementById('arsize');
+const reticle=new THREE.Mesh(new THREE.RingGeometry(.07,.09,32).rotateX(-Math.PI/2),new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.9}));
+reticle.matrixAutoUpdate=false; reticle.visible=false; scene.add(reticle);
+function updateReticle(frame){
+  const hits=frame.getHitTestResults(hitSource);
+  if(hits.length){reticle.matrix.fromArray(hits[0].getPose(renderer.xr.getReferenceSpace()).transform.matrix); reticle.visible=true;}
+  else reticle.visible=false;
+}
+function placeHere(){
+  stage.position.setFromMatrixPosition(reticle.matrix); stage.position.y+=stage.scale.x*2.1; // rest it just above the surface
+  placing=false; reticle.visible=false; arHint.textContent='Placed. Tap anywhere, or use Next move, to trigger moves.';
+}
+arUI.addEventListener('beforexrselect',e=>e.preventDefault()); // buttons must not count as taps on the scene
+document.getElementById('arplace').onclick=()=>{placing=true; arHint.textContent='Tap a surface to place the lattice.';};
+document.getElementById('armove').onclick=()=>{wait=0;};
+sizeIn.oninput=()=>stage.scale.setScalar(+sizeIn.value);
+document.getElementById('arexit').onclick=()=>{if(xrSession) xrSession.end();};
+
+// one XR entry button; VR and MR are mutually exclusive choices
+const xrBtn=document.getElementById('enterxr'), xrRadios=[...document.querySelectorAll('input[name=xrmode]')];
+let xrSession=null;
+const embedded=window.self!==window.top, ua=navigator.userAgent, openBtn=document.getElementById('openfull');
+openBtn.onclick=()=>window.open(location.href,'_blank','noopener');
+(async()=>{
+  const why=msg=>{xrBtn.textContent='XR not available'; label.textContent=msg; if(embedded) openBtn.hidden=false;};
+  if(/; wv\)/.test(ua)) return why('This looks like an in-app browser, which has no WebXR. Open the page in Chrome.');
+  if(!navigator.xr) return why(/iPhone|iPad/.test(ua)?'iOS Safari has no WebXR. Use Chrome on Android or a headset browser.':'This browser has no WebXR. Use Chrome or Edge on Android, or a headset browser.');
+  let blocked=null;
+  for(const r of xrRadios){r.disabled=!(await navigator.xr.isSessionSupported(r.value).catch(e=>{blocked=e; return false;}));}
+  const first=xrRadios.find(r=>!r.disabled);
+  if(!first) return why(embedded?'WebXR is probably blocked because this page is embedded. Try Open full page.':'This device or browser reports no VR or AR support. On Android you need Chrome and Google Play Services for AR.');
+  if(xrRadios.find(r=>r.checked).disabled) first.checked=true;
+  xrBtn.disabled=false;
+})();
+xrBtn.onclick=async()=>{
+  if(xrSession){xrSession.end(); return;}
+  const mode=xrRadios.find(r=>r.checked).value, name=mode==='immersive-ar'?'MR':'VR';
+  try{
+    if(mode==='immersive-ar') arUI.style.display='flex'; // the overlay must be visible when the session starts
+    const session=await navigator.xr.requestSession(mode,{optionalFeatures:['local-floor','hand-tracking','hit-test','dom-overlay'],domOverlay:{root:arUI}});
+    xrSession=session; xrBtn.textContent='Exit XR';
+    handheld=mode==='immersive-ar' && (session.interactionMode==='screen-space' || (!session.interactionMode && /Android/.test(navigator.userAgent) && !/OculusBrowser/.test(navigator.userAgent)));
+    if(!handheld) arUI.style.display='none';
+    scene.background=mode==='immersive-ar'?null:new THREE.Color(0x000000);
+    stage.scale.setScalar(handheld?+sizeIn.value:.22); stage.position.set(0,handheld?.9:1.3,-1.2);
+    placing=handheld; if(handheld) arHint.textContent='Move your phone, then tap a surface to place the lattice.';
+    halos.forEach(h=>h.visible=true); controls.enabled=false;
+    wake();
+    session.addEventListener('end',()=>{
+      xrSession=null; xrBtn.textContent='Enter XR';
+      arUI.style.display='none'; handheld=false; placing=false; hitSource=null; reticle.visible=false;
+      scene.background=new THREE.Color(0x000000);
+      stage.scale.setScalar(1); stage.position.set(0,0,0);
+      halos.forEach(h=>h.visible=false); controls.enabled=true;
+    });
+    await renderer.xr.setSession(session);
+    if(handheld){try{hitSource=await session.requestHitTestSource({space:await session.requestReferenceSpace('viewer')});}catch(e){hitSource=null; arHint.textContent='Surface detection is unavailable here, so the lattice floats in front of you.';}}
+  }catch(err){arUI.style.display='none'; label.textContent='Could not start '+name+': '+err.message;}
+};
+// controller trigger or hand pinch starts the next move
+for(const i of [0,1]){
+  const c=renderer.xr.getController(i); c.addEventListener('select',()=>{ if(handheld&&placing&&reticle.visible) placeHere(); else wait=0; }); scene.add(c);
+}
+
+// Rapier: each bead is a dynamic ball steered toward its path; contacts shove it off, then it steers back
+let world=null, RPm=null;
+const G=new THREE.Vector3(), V=new THREE.Vector3(), P=new THREE.Vector3();
+function goal(b,out){
+  const t=time.value, d=b.seed, w=t*.12;
+  out.copy(b.base).multiplyScalar(S).add(J.set(wave(w,d),wave(w,d*2+1),wave(w,d*3+2)).multiplyScalar(.06));
+  return out.add(J.set(wave(t*.8,d*5),wave(t*.8,d*7+1),wave(t*.8,d*11+3)).multiplyScalar(.025));
+}
+import('https://cdn.jsdelivr.net/npm/@dimforge/rapier3d-compat@0.14.0/rapier.es.js').then(async mod=>{
+  const RP=mod.default||mod; await RP.init(); RPm=RP;
+  const w=new RP.World({x:0,y:0,z:0});
+  for(const b of beads){
+    const p=b.mesh.position;
+    b.body=w.createRigidBody(RP.RigidBodyDesc.dynamic().setTranslation(p.x,p.y,p.z).lockRotations().setCanSleep(false));
+    w.createCollider(RP.ColliderDesc.ball(RAD).setRestitution(.4).setFriction(0),b.body);
+    b.goal=goal(b,new THREE.Vector3()); b.gvel=new THREE.Vector3();
+    b.err=new THREE.Vector3(); b.pull=new THREE.Vector3();
+  }
+  world=w;
+}).catch(err=>console.warn('Rapier unavailable, using simple collisions',err));
+function rapierStep(dt){
+  if(dt<=0) return;
+  const n=Math.ceil(dt*60), h=dt/n;
+  world.timestep=h;
+  for(const b of beads){goal(b,G); b.gvel.subVectors(G,b.goal).divideScalar(dt); b.goal.copy(G);}
+  for(let s=0;s<n;s++){
+    // each spring passes a neighbour's displacement along, so a knock ripples through the cube
+    for(const b of beads){b.err.copy(b.body.translation()).sub(b.goal); b.pull.set(0,0,0);}
+    for(const c of springs){if(!c.a) continue; G.subVectors(c.b.err,c.a.err); c.a.pull.add(G); c.b.pull.sub(G);}
+    for(const b of beads){
+      P.copy(b.body.translation()); V.copy(b.body.linvel());
+      // under-damped, so beads overshoot and bounce like they hang on springs
+      V.addScaledVector(G.subVectors(b.goal,P),90*h);
+      V.addScaledVector(G.subVectors(b.gvel,V),7*h);
+      V.addScaledVector(b.pull,30*h);
+      // a touch of noise while touching, which also breaks head-on standoffs
+      if(beads.some(o=>o!==b && o.mesh.position.distanceTo(P)<RAD*2.1))
+        V.addScaledVector(J.set(wave(time.value,b.seed),wave(time.value,b.seed+2),wave(time.value,b.seed+4)),4*h);
+      b.body.setLinvel(V.clampLength(0,8),true);
+    }
+    for(const p of probes.values()) if(p.body){ XL.lerpVectors(p.prev,p.cur,(s+1)/n); p.body.setNextKinematicTranslation(XL); }
+    world.step();
+    for(const b of beads) b.mesh.position.copy(b.body.translation());
+  }
+}
+
+// tensor springs: coils join neighbouring sites, glow with strain and re-latch after each move
+const idx=(x,y,z)=>(x+1)*9+(y+1)*3+z+1, springs=[], at=[];
+for(const x of R)for(const y of R)for(const z of R){
+  const i=idx(x,y,z);
+  if(x<1) springs.push({i,j:i+9});
+  if(y<1) springs.push({i,j:i+3});
+  if(z<1) springs.push({i,j:i+1});
+}
+const SEG=28, linePts=Array.from({length:SEG+1},()=>new THREE.Vector3()), coilPos=new Float32Array(springs.length*SEG*6), coilCol=new Float32Array(coilPos.length);
+const coilGeo=new THREE.BufferGeometry();
+coilGeo.setAttribute('position',new THREE.BufferAttribute(coilPos,3));
+coilGeo.setAttribute('color',new THREE.BufferAttribute(coilCol,3));
+const coils=new THREE.LineSegments(coilGeo,new THREE.LineBasicMaterial({vertexColors:true,transparent:true,blending:THREE.AdditiveBlending,depthWrite:false}));
+coils.frustumCulled=false; lattice.add(coils);
+const CA=new THREE.Vector3(), CB=new THREE.Vector3(), CD=new THREE.Vector3(), CU=new THREE.Vector3(), CW=new THREE.Vector3(), CP=new THREE.Vector3(), CC=new THREE.Color();
+const siteAt=i=>new THREE.Vector3(Math.floor(i/9)-1,Math.floor(i/3)%3-1,i%3-1).multiplyScalar(S);
+function drawSprings(real){
+  for(const b of beads) at[idx(b.pos.x,b.pos.y,b.pos.z)]=b;
+  const moving=new Set(move?move.paths.map(p=>p[0]):[]);
+  let o=0;
+  for(const s of springs){
+    const a=at[s.i], b=at[s.j];
+    s.a=a; s.b=b; // the physics coupling reads these
+    // an end stays on its site while its bead is away, then snaps to whichever bead takes its place
+    CA.copy(moving.has(a)?siteAt(s.i):a.mesh.position);
+    CB.copy(moving.has(b)?siteAt(s.j):b.mesh.position);
+    CD.subVectors(CB,CA);
+    const len=CD.length(), strain=Math.abs(len-S)/S, r=.1*Math.sqrt(S/Math.max(len,.4)), lit=Math.min(1.4,.22+strain*2.5);
+    // straight line between the two beads; each point leans toward any other bead that comes near
+    for(let k=0;k<=SEG;k++){
+      const f=k/SEG, pt=linePts[k];
+      pt.copy(CA).addScaledVector(CD,f);
+      CU.set(0,0,0);
+      for(const nb of beads){
+        if(nb===a||nb===b) continue;
+        CW.subVectors(nb.mesh.position,pt);
+        const w=Math.max(0,1-CW.length()/2.2);
+        CU.addScaledVector(CW,w*w*.5);
+      }
+      CU.clampLength(0,.5);
+      if(!s.d) s.d=Array.from({length:SEG+1},()=>new THREE.Vector3());
+      s.d[k].lerp(CU,1-Math.exp(-9*real)); // lag makes it sway rather than snap
+      pt.addScaledVector(s.d[k],Math.sin(Math.PI*f)); // ends stay pinned to the beads
+    }
+    for(let n=0;n<SEG;n++)for(const k of [n,n+1]){
+      CC.copy(a.mesh.material.uniforms.uColor.value).lerp(b.mesh.material.uniforms.uColor.value,k/SEG).multiplyScalar(lit);
+      linePts[k].toArray(coilPos,o); CC.toArray(coilCol,o); o+=3;
+    }
+  }
+  coilGeo.attributes.position.needsUpdate=coilGeo.attributes.color.needsUpdate=true;
+}
+
+// WebXR touch: hands, controllers and head are kinematic colliders; a fresh touch rings the bead
+const hands=[0,1].map(i=>renderer.xr.getHand(i)), grips=[0,1].map(i=>renderer.xr.getControllerGrip(i));
+const handOn=[false,false], gripOn=[false,false];
+const jointGeo=new THREE.SphereGeometry(1,10,8), jointMat=new THREE.MeshBasicMaterial({color:0xa9b8ff,transparent:true,opacity:.7});
+hands.forEach((h,i)=>{
+  scene.add(h);
+  h.addEventListener('connected',e=>{handOn[i]=!!e.data.hand;});
+  h.addEventListener('disconnected',()=>{handOn[i]=false;});
+});
+grips.forEach((g,i)=>{
+  g.add(new THREE.Mesh(new THREE.SphereGeometry(.035,16,12),new THREE.MeshBasicMaterial({color:0xffd9a0,transparent:true,opacity:.8})));
+  scene.add(g);
+  g.addEventListener('connected',e=>{gripOn[i]=!!e.data.gripSpace; g.userData.src=e.data;});
+  g.addEventListener('disconnected',()=>{gripOn[i]=false;});
+});
+const HJ=[['wrist',.03],['thumb-tip',.012],['index-finger-tip',.012],['middle-finger-tip',.012],['ring-finger-tip',.012],['pinky-finger-tip',.012],['middle-finger-metacarpal',.04]];
+const probes=new Map(), XL=new THREE.Vector3(), XW=new THREE.Vector3(), XB=new THREE.Vector3(), XD=new THREE.Vector3();
+let touching=new Set(), frameNo=0;
+function addProbe(key,wp,r,src){
+  const loc=lattice.worldToLocal(XL.copy(wp));
+  let p=probes.get(key);
+  if(!p){p={key,r,src,prev:loc.clone(),cur:loc.clone(),w:wp.clone(),pw:wp.clone()}; probes.set(key,p);}
+  else{p.prev.copy(p.cur); p.cur.copy(loc); p.pw.copy(p.w); p.w.copy(wp);}
+  p.seen=frameNo;
+}
+function tink(deg,level,wp){
+  if(!actx||!soundOn) return;
+  const semi=[0,2,3,5,7,8,10][((deg%7)+7)%7]+12*Math.floor(deg/7), f=440*Math.pow(2,semi/12), now=actx.currentTime;
+  const pan=actx.createPanner(); pan.panningModel='HRTF'; pan.refDistance=.6;
+  if(pan.positionX){pan.positionX.value=wp.x; pan.positionY.value=wp.y; pan.positionZ.value=wp.z;}
+  pan.connect(bus); pan.connect(bus.verb);
+  for(const [ratio,amp,len] of [[1,1,1.8],[2.76,.5,.9],[5.4,.2,.4]]){ // inharmonic partials read as glass
+    const o=actx.createOscillator(), g=actx.createGain();
+    o.frequency.value=f*ratio; g.gain.setValueAtTime(level*amp,now); g.gain.exponentialRampToValueAtTime(.0001,now+len);
+    o.connect(g).connect(pan); o.start(now); o.stop(now+len);
+  }
+  const nb=actx.createBuffer(1,actx.sampleRate*.025,actx.sampleRate), d=nb.getChannelData(0);
+  for(let i=0;i<d.length;i++) d[i]=(Math.random()*2-1)*(1-i/d.length);
+  const ns=actx.createBufferSource(), hp=actx.createBiquadFilter(), ng=actx.createGain();
+  ns.buffer=nb; hp.type='highpass'; hp.frequency.value=3500; ng.gain.value=level*.8;
+  ns.connect(hp).connect(ng).connect(pan); ns.start(now);
+}
+function xrTouch(real){
+  if(!renderer.xr.isPresenting){probes.forEach(p=>p.body&&world&&world.removeRigidBody(p.body)); probes.clear(); touching.clear(); return;}
+  frameNo++; lattice.updateWorldMatrix(true,false);
+  const cam=renderer.xr.getCamera(); cam.updateWorldMatrix(true,false);
+  addProbe('head',cam.getWorldPosition(XW),.13);
+  for(const i of [0,1]){
+    if(handOn[i]){
+      for(const j of Object.values(hands[i].joints)){
+        if(!j.userData.mesh){j.userData.mesh=new THREE.Mesh(jointGeo,jointMat); j.add(j.userData.mesh);}
+        j.userData.mesh.scale.setScalar(j.jointRadius||.01);
+      }
+      for(const [n,r] of HJ){const j=hands[i].joints[n]; if(j&&j.visible){j.updateWorldMatrix(true,false); addProbe('h'+i+n,j.getWorldPosition(XW),r);}}
+    }
+    if(gripOn[i]&&grips[i].visible){grips[i].updateWorldMatrix(true,false); addProbe('g'+i,grips[i].getWorldPosition(XW),.05,grips[i].userData.src);}
+  }
+  const sc=stage.scale.x, now=performance.now()/1000, hit=new Set();
+  for(const [key,p] of probes){
+    if(p.seen!==frameNo){p.body&&world&&world.removeRigidBody(p.body); probes.delete(key); continue;}
+    if(world&&RPm&&!p.body){
+      p.body=world.createRigidBody(RPm.RigidBodyDesc.kinematicPositionBased().setTranslation(p.cur.x,p.cur.y,p.cur.z));
+      world.createCollider(RPm.ColliderDesc.ball(p.r/sc),p.body);
+    }
+    const speed=p.w.distanceTo(p.pw)/Math.max(real,.004);
+    beads.forEach((b,i)=>{
+      if(b.mesh.position.distanceTo(p.cur)>=RAD+p.r/sc+.05) return;
+      const k=key+'|'+i; hit.add(k);
+      if(touching.has(k)||now-(b.lastTink||0)<.12) return;
+      b.lastTink=now; b.pulse=1;
+      tink(Math.floor(b.hue*8)+(key==='head'?0:7),Math.min(.16,.035+speed*.06),lattice.localToWorld(XB.copy(b.mesh.position)));
+      try{p.src&&p.src.gamepad&&p.src.gamepad.hapticActuators[0].pulse(Math.min(1,.15+speed*.4),25);}catch(e){}
+    });
+  }
+  touching=hit;
+  if(actx&&actx.listener.positionX){ // sound is placed in space around your head
+    const L=actx.listener; cam.getWorldPosition(XW); cam.getWorldDirection(XD);
+    L.positionX.value=XW.x; L.positionY.value=XW.y; L.positionZ.value=XW.z;
+    L.forwardX.value=XD.x; L.forwardY.value=XD.y; L.forwardZ.value=XD.z; L.upX.value=0; L.upY.value=1; L.upZ.value=0;
+  }
+}
+
+document.querySelectorAll('.sl input').forEach(r=>{
+  const o=r.parentElement.querySelector('output'), f=()=>o.textContent=(+r.value).toFixed(2);
+  r.addEventListener('input',f); f();
+});
+
+const clock=new THREE.Clock();
+renderer.setAnimationLoop((t,frame)=>{
+  const real=Math.min(clock.getDelta(),.05), dt=paused?0:real*speed.value;
+  for(const b of beads){
+    if((b.timer-=dt)<0){
+      b.timer=1.5+Math.random()*5; b.hue=Math.random();
+      b.target.setHSL(b.hue,.8,.4+Math.random()*.25);
+    }
+    b.mesh.material.uniforms.uColor.value.lerp(b.target,1-Math.exp(-4*dt));
+  }
+  if(move){
+    move.t=Math.min(1,move.t+dt/1.6);
+    const e=move.t*move.t*(3-2*move.t);
+    for(const [b,path] of move.paths) b.base.copy(path(e));
+    if(move.t===1){
+      for(const [b,path] of move.paths){b.pos.copy(path(1)).round(); b.base.copy(b.pos);}
+      move=null; wait=1+Math.random()*2;
+    }
+  }else if((wait-=dt)<=0 && !paused){start(queued); queued=null;}
+  if(frame&&hitSource&&placing) updateReticle(frame);
+  xrTouch(real);
+  if(world) rapierStep(dt); else bump(dt);
+  if(soundOn && actx && actx.state==='running' && !paused && (beat-=real)<=0){beat=1.15; chant();}
+  for(const b of beads){
+    b.mesh.rotation.x+=dt*.11*Math.sin(b.seed);
+    b.mesh.rotation.y+=dt*.15*Math.cos(b.seed*1.7);
+    b.mesh.rotation.z+=dt*.09*Math.sin(b.seed*2.3);
+    b.pulse=(b.pulse||0)*Math.exp(-3*real);
+    b.mesh.scale.setScalar(1+.1*b.pulse);
+  }
+  drawSprings(real);
+  spinFromColors();
+  spin.lerp(want,1-Math.exp(-.8*dt));
+  const w=spin.length();
+  if(w>0) lattice.rotateOnWorldAxis(spin.clone().divideScalar(w),w*dt);
+  time.value+=dt;
+  if(renderer.xr.isPresenting) renderer.render(scene,camera);
+  else{controls.update(); composer.render();}
+});
+</script>
+</body>
+</html>
