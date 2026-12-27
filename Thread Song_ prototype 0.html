@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Thread Song: prototype 0</title>
+<meta name="claude:search" content="A small 3D puzzle prototype where you cast songs by tracing gestures through notes on a distaff. Walk a night island, listen to objects, and switch between a tabletop view and first person.">
+<style>
+:root{color-scheme:dark;box-sizing:border-box;--ink:#ece6ff;--night:#16143a;--thread:#ffd98a;--line:#6f68b8;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--night);color:var(--ink);font:15px/1.4 Georgia,serif;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;touch-action:none}
+#top{position:fixed;top:env(safe-area-inset-top,0px);left:0;right:0;padding:12px 16px;display:flex;gap:8px;justify-content:space-between;pointer-events:none;text-shadow:0 1px 4px #000}
+#say{max-width:46ch;margin:0}
+button{pointer-events:auto;font:inherit;background:var(--night);color:var(--ink);border:1px solid var(--line);border-radius:20px;padding:4px 12px;cursor:pointer;white-space:nowrap;align-self:flex-start}
+#pad{position:fixed;left:50%;bottom:env(safe-area-inset-bottom,0px);transform:translateX(-50%);width:min(340px,100%);touch-action:none;cursor:crosshair}
+circle{fill:var(--night);stroke:var(--c,var(--line));stroke-width:3}circle.on{fill:var(--c);filter:drop-shadow(0 0 12px var(--c))}#pad{overflow:visible}
+#timer{fill:none;stroke:var(--thread);stroke-width:5;stroke-dasharray:100;transform-origin:170px 120px;transform:rotate(-90deg);visibility:hidden}#timer.run{visibility:visible;animation:drain 5s linear forwards}@keyframes drain{to{stroke-dashoffset:100}}
+#menu{position:fixed;display:flex;gap:4px;transform:translate(-50%,-100%)}#menu[hidden]{display:none}#menu .on{background:var(--thread);color:var(--night)}
+#menu button{width:46px;height:46px;padding:0;border-radius:50%;display:grid;place-items:center}#menu svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#end{position:fixed;inset:0;z-index:5;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:16px;background:rgba(16,14,44,.82);animation:rise 3s ease both}#end[hidden]{display:none}#end h1{margin:0;font-weight:400;font-size:clamp(44px,11vw,104px);text-shadow:0 0 28px var(--thread)}#end h1::after{content:'';display:block;height:3px;background:linear-gradient(90deg,#ff6b6b,#ffa94d,#ffe66d,#63e6a5,#74b4ff);animation:weave 3s ease both}#end p{font-size:20px;margin:16px 0 28px}@keyframes rise{from{opacity:0}}@keyframes weave{from{transform:scaleX(0)}}
+#tilt{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at 50% 48%,transparent 45%,rgba(3,5,16,.6))}#tilt i{position:absolute;left:0;right:0;height:22%;backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px)}#tilt i:first-child{top:0;-webkit-mask-image:linear-gradient(#000 40%,transparent);mask-image:linear-gradient(#000 40%,transparent)}#tilt i:last-child{bottom:0;-webkit-mask-image:linear-gradient(transparent,#000 60%);mask-image:linear-gradient(transparent,#000 60%)}
+#note{position:fixed;transform:translate(-50%,-100%);width:max-content;max-width:min(240px,80vw);padding:8px 14px;border-radius:12px;border:1px solid var(--thread);background:rgba(22,20,58,.9);text-align:center;font-style:italic;pointer-events:none}#note[hidden]{display:none}
+#book{position:fixed;inset:0;z-index:4;display:grid;place-items:center;background:rgba(5,6,18,.6)}#book[hidden]{display:none}#book>div{box-sizing:border-box;width:min(360px,92vw);max-height:84%;overflow:auto;padding:16px;border:1px solid var(--thread);border-radius:16px;background:var(--night);text-align:center}#book h2{margin:0 0 8px;font-weight:400}.tune{border-top:1px solid var(--line);padding:8px 0;display:flex;align-items:center;gap:10px;text-align:left}.tune svg{width:96px;flex:none;fill:none}.tune span{flex:1}.tune b{display:block;font-weight:400;color:var(--thread)}
+.weft{opacity:.45;transition:opacity .25s,filter .25s;pointer-events:none}.weft.lit{opacity:1;filter:drop-shadow(0 0 6px var(--thread))}
+.weft{display:none}#dome{inset:auto;left:50%;bottom:env(safe-area-inset-bottom,0px);transform:translateX(-50%);width:min(340px,100%);aspect-ratio:340/180;pointer-events:none}
+#top button{position:relative;width:42px;height:42px;padding:0;border-radius:50%;display:inline-grid;place-items:center;vertical-align:top}#top svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}#top small{position:absolute;right:-4px;bottom:-4px;font-size:10px;background:var(--night);border:1px solid var(--line);border-radius:8px;padding:0 4px}#ear[aria-pressed=true]{background:var(--thread);color:var(--night)}
+#flash{position:fixed;inset:0;pointer-events:none;opacity:0}#flash.good{background:radial-gradient(ellipse,transparent 45%,#ffd98a);animation:blink 1s ease-out}#flash.bad{background:radial-gradient(ellipse,transparent 45%,#ff3b55);animation:blink .7s ease-out}@keyframes blink{15%{opacity:.6}}
+#pad.good circle{animation:win .8s ease-out}@keyframes win{30%{stroke:#fff;filter:drop-shadow(0 0 14px #ffd98a)}}
+#pad.bad circle{animation:fail .6s}@keyframes fail{10%,70%{stroke:#ff3b55;filter:drop-shadow(0 0 10px #ff3b55)}}
+@media (prefers-reduced-motion:no-preference){#pad.bad{animation:shake .45s}}@keyframes shake{20%,60%{translate:-9px}40%,80%{translate:9px}}
+#trail{fill:none;stroke-opacity:.75;stroke:var(--thread);stroke-width:3;stroke-linejoin:round;stroke-linecap:round}
+text{fill:var(--ink);font-size:12px;text-anchor:middle;pointer-events:none}circle.on+text{fill:var(--night)}
+</style>
+</head>
+<body>
+<div id="tilt"><i></i><i></i></div>
+<div id="top"><span></span>
+<div><button id="view"></button> <button id="ear" aria-pressed="false"></button> <button id="snd"></button> <button id="log"></button></div></div>
+<div id="note" hidden></div>
+<div id="menu" hidden><button data-a="look" aria-label="Look" title="Look"><svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><path d="M12 9a3 3 0 1 0 .01 0z"/></svg></button><button data-a="listen" aria-label="Listen" title="Listen"><svg viewBox="0 0 24 24"><path d="M6 9a6 6 0 1 1 12 0c0 4-4 5-4 8a3 3 0 0 1-6 0M9 9a3 3 0 0 1 6 0c0 2-2 2-2 4"/></svg></button><button data-a="cast" aria-label="Cast" title="Cast"><svg viewBox="0 0 24 24"><path d="M4 20 15 9M17 2v4M15 4h4M20 9v4M18 11h4M9 3v3M7.5 4.5h3"/></svg></button></div>
+<div id="book" hidden><div><h2>Tune journal</h2><div id="tunes"></div><button id="shut">Close</button></div></div>
+<div id="end" hidden><h1>Thread Song</h1><p>The first thread is woven.</p><div><button onclick="location.reload()">Play again</button></div></div>
+<div id="flash"></div>
+<canvas id="dome"></canvas>
+<svg id="pad" viewBox="0 0 340 180" aria-label="Distaff notes 1 to 5"><circle id="timer" cx="170" cy="120" r="22" pathLength="100"/><polyline id="trail"/></svg>
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), T=THREE;
+T.ColorManagement.legacyMode=false;
+const R=new T.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));document.body.prepend(R.domElement);
+R.outputEncoding=T.sRGBEncoding;R.toneMapping=T.ACESFilmicToneMapping;R.toneMappingExposure=1.15;R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;
+const S=new T.Scene();S.background=new T.Color(0x16143a);S.fog=new T.Fog(0x16143a,14,32);
+const cam=new T.PerspectiveCamera(30,1,.3,250);
+const hemi=new T.HemisphereLight(0x5e78c8,0x0b0e1c,.55),moon=new T.DirectionalLight(0xa9c2ff,1.2);moon.position.set(-9,12,2);S.add(hemi,moon);
+moon.castShadow=true;moon.shadow.mapSize.set(2048,2048);moon.shadow.bias=-.0004;moon.shadow.normalBias=.03;Object.assign(moon.shadow.camera,{left:-17,right:17,top:17,bottom:-17,far:50});
+const mat=(c,e=0)=>new T.MeshStandardMaterial({color:c,emissive:e,flatShading:true,roughness:.85});
+function mesh(g,m,x,y,z,p=S){const o=new T.Mesh(g,m);o.position.set(x,y,z);p.add(o);return o}
+const ground=mesh(new T.CylinderGeometry(7,4,2,11),mat(0x3d5a63),0,-1,0);
+const weaver=new T.Group();S.add(weaver);weaver.position.set(0,0,4);
+mesh(new T.ConeGeometry(.35,1,7),mat(0xc25b7a),0,.5,0,weaver);mesh(new T.SphereGeometry(.2,8,6),mat(0xf0c9a0),0,1.15,0,weaver);
+const HUES=['#ff6b6b','#ffa94d','#ffe66d','#63e6a5','#74b4ff'],staff=new T.Group();S.add(staff);
+mesh(new T.CylinderGeometry(.025,.025,1.5,5),mat(0xffd98a,0x66501c),0,0,0,staff);
+const beads=HUES.map((c,i)=>{const b=mesh(new T.SphereGeometry(.055,10,8),new T.MeshBasicMaterial({color:c}),0,-.1+i*.2,0,staff);b.userData.u=0;return b});
+const staffLight=new T.PointLight(0xffffff,0,6);staffLight.position.y=.5;staff.add(staffLight);
+// hedge wall and gate
+for(let x=-6;x<=6;x+=1.2)if(Math.abs(x)>1)mesh(new T.DodecahedronGeometry(.75),mat(0x274a45),x,.5,-1.5);
+function thing(id,x,z){const g=new T.Group();g.position.set(x,0,z);g.userData={id,on:false,pulse:0};S.add(g);return g}
+const shell=thing('shell',-3,2),lid=new T.Group();lid.position.set(0,.35,-.5);shell.add(lid);
+const half=new T.SphereGeometry(.6,9,5,0,7,0,Math.PI/2),pearl=mat(0xf3dcea,0x2a1e28);pearl.side=T.DoubleSide;
+mesh(half,pearl,0,.35,0,shell).scale.set(1,-.5,1);mesh(half,pearl,0,0,.5,lid).scale.y=.5;
+const worm=thing('worm',3.2,1.5),glow=new T.MeshBasicMaterial({color:0xe2ff7a});
+const flies=[];for(let i=0;i<24;i++)flies.push(mesh(new T.SphereGeometry(.045,6,5),glow,0,.8,0,worm));
+mesh(new T.SphereGeometry(.8,8,6),new T.MeshBasicMaterial({visible:false}),0,.7,0,worm);
+const flyLight=new T.PointLight(0xc8ff70,.9,5);flyLight.position.y=.8;worm.add(flyLight);
+const gate=thing('gate',0,-1.5);for(let i=-3;i<=3;i++)mesh(new T.BoxGeometry(.12,1.6,.12),mat(0x8d86c9),i*.3,.8,0,gate);
+mesh(new T.BoxGeometry(2,.7,.4),new T.MeshBasicMaterial({visible:false}),0,.8,0,gate);
+const lamp=thing('lamp',-3.2,-3.4),flame=mat(0x55506a),lampLight=new T.PointLight(0xffc870,0,14);
+mesh(new T.CylinderGeometry(.08,.2,1.4,6),mat(0x6a5a50),0,.7,0,lamp);mesh(new T.OctahedronGeometry(.42),flame,0,1.7,0,lamp);lampLight.position.y=1.8;lamp.add(lampLight);
+const spider=thing('spider',3.6,-3.4),silk=mat(0xdfe6ff,0x55608a);
+mesh(new T.SphereGeometry(.28,8,6),silk,0,.35,0,spider);mesh(new T.SphereGeometry(.16,8,6),silk,0,.35,.33,spider);
+for(let i=0;i<8;i++){const l=mesh(new T.BoxGeometry(.55,.04,.04),silk,i<4?-.38:.38,.25,(i%4)*.16-.22,spider);l.rotation.z=i<4?.5:-.5}
+const span=thing('span',0,-6.1);for(const x of[-1.2,1.2])mesh(new T.CylinderGeometry(.08,.11,1,6),mat(0xc9985a,0x4a3010),x,.5,-.2,span);
+const web=new T.Group();S.add(web);web.visible=false;
+for(let i=0;i<11;i++)mesh(new T.BoxGeometry(1.4,.08,.22),mat(HUES[i%5],0x333355),0,-.02,-6.3-i*.28,web);
+spider.visible=span.visible=false;
+const fan=thing('fan',0,-9);fan.userData.on=true;fan.visible=false;
+const petals=[];for(let i=0;i<7;i++){const q=new T.Group();fan.add(q);mesh(new T.ConeGeometry(.22,1.5,4),mat(i%2?0xe0699a:0xf29ac0,0x40102a),0,.75,0,q);petals.push(q)}
+const things=[shell,worm,gate,lamp,spider,span,fan];
+const ring=mesh(new T.TorusGeometry(.9,.03,6,32),new T.MeshBasicMaterial({color:0xffd98a}),0,.05,0);ring.rotation.x=Math.PI/2;ring.visible=false;
+// notes and drafts: new melodies every load
+const pick=()=>[0,1,2,3,4].sort(()=>Math.random()-.5).slice(0,3);
+const open=pick();let kindle;do kindle=pick();while([...kindle].sort().join()==[...open].sort().join());
+const key=d=>[...d].sort().join();let weave;do weave=pick();while([open,kindle].some(d=>key(d)==key(weave)));
+let done=false;const woven=()=>span.userData.on&&lamp.userData.on;
+let knit=0; // 0 = unwoven, 1 = bridge complete
+const walkable=v=>!(fan.userData.on&&v.z<-8.6)&&(Math.hypot(v.x,v.z)<=6.4||(woven()&&knit>=1&&((Math.abs(v.x)<.7&&v.z<-5.5&&v.z>-10)||Math.hypot(v.x,v.z+11.5)<2.5)));
+let AC,wet;
+// shared echo and reverb for the notes
+function wetBus(){if(wet)return wet;const amp=(v,to)=>{const g=AC.createGain();g.gain.value=v;g.connect(to);return g};
+ const verb=AC.createConvolver(),n=AC.sampleRate*3,ir=AC.createBuffer(2,n,AC.sampleRate);for(let c=0;c<2;c++){const d=ir.getChannelData(c);for(let i=0;i<n;i++)d[i]=(Math.random()*2-1)*(1-i/n)**3}
+ verb.buffer=ir;verb.connect(amp(.55,AC.destination));
+ const dl=AC.createDelay(1),lp=AC.createBiquadFilter(),out=amp(.45,AC.destination);dl.delayTime.value=.38;lp.frequency.value=2200;dl.connect(lp);lp.connect(amp(.42,dl));lp.connect(out);lp.connect(verb);
+ wet=AC.createGain();wet.connect(dl);wet.connect(verb);return wet}
+function tone(n,t=0){AC=AC||new AudioContext();AC.resume();const o=AC.createOscillator(),g=AC.createGain(),s=AC.currentTime+t;o.type='triangle';o.frequency.value=262*2**(n/5);g.gain.setValueAtTime(0,s);g.gain.linearRampToValueAtTime(.25,s+.03);g.gain.exponentialRampToValueAtTime(.001,s+.8);o.connect(g).connect(AC.destination);g.connect(wetBus());o.start(s);o.stop(s+.85)}
+const ICON={person:'M12 3a3.5 3.5 0 1 0 .01 0zM5 21c0-5 3-8 7-8s7 3 7 8',table:'M12 3l9 5-9 5-9-5zM3 8v8l9 5 9-5V8M12 13v8',ear:'M6 9a6 6 0 1 1 12 0c0 4-4 5-4 8a3 3 0 0 1-6 0M9 9a3 3 0 0 1 6 0c0 2-2 2-2 4',sound:'M4 9v6h4l5 4V5L8 9zM16 9a4 4 0 0 1 0 6M19 6a8 8 0 0 1 0 12',mute:'M4 9v6h4l5 4V5L8 9zM16 9l6 6M22 9l-6 6',book:'M12 6C9 4 6 4 3 5v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1zM12 6v14'};
+function icon(id,d,label,badge){const b=$(id);b.innerHTML='<svg viewBox="0 0 24 24"><path d="'+d+'"/></svg>'+(badge?'<small>'+badge+'</small>':'');b.title=label;b.setAttribute('aria-label',label)}
+function journalIcon(){const n=found.filter(f=>f[0]||f[1]).length;icon('log',ICON.book,'Journal, '+n+' of 3 tunes (J)',n+'/3')}
+icon('view',ICON.person,'First person view (V)');icon('ear',ICON.ear,'Ear only: off (H)');icon('snd',ICON.sound,'Ambience: on (M)');icon('log',ICON.book,'Journal, 0 of 3 tunes (J)','0/3');
+let amb,muted=false;
+function ambient(){AC=AC||new AudioContext();AC.resume();if(amb)return;const now=AC.currentTime;
+ amb=AC.createGain();amb.gain.setValueAtTime(0,now);amb.gain.linearRampToValueAtTime(muted?0:1,now+4);amb.connect(AC.destination);
+ const gain=(v,to)=>{const g=AC.createGain();g.gain.value=v;g.connect(to);return g},osc=(hz,to)=>{const o=AC.createOscillator();o.frequency.value=hz;o.connect(to);o.start();return o};
+ const buf=AC.createBuffer(1,AC.sampleRate*4,AC.sampleRate),d=buf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+ const wind=AC.createBufferSource(),bp=AC.createBiquadFilter(),wg=gain(.07,amb);wind.buffer=buf;wind.loop=true;bp.type='bandpass';bp.frequency.value=420;bp.Q.value=1.1;wind.connect(bp).connect(wg);wind.start();
+ osc(.083,gain(230,bp.frequency));osc(.131,gain(.04,wg.gain));
+ for(const[hz,v]of[[65.5,.05],[65.9,.05],[99.3,.022],[131,.012]])osc(hz,gain(v,amb))}
+function toggleSound(){muted=!muted;ambient();amb.gain.cancelScheduledValues(AC.currentTime);amb.gain.setTargetAtTime(muted?0:1,AC.currentTime,.2);icon('snd',muted?ICON.mute:ICON.sound,'Ambience: '+(muted?'off':'on')+' (M)')}
+for(const e of['pointerdown','keydown'])addEventListener(e,ambient,true);
+const svg=$('pad'),trail=$('trail'),pts=[],dots=[];
+for(let i=0;i<5;i++){const a=Math.PI*(1-i/4),x=170+135*Math.cos(a),y=160-125*Math.sin(a);pts.push([x,y]);
+ const mk=(n,at)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',n);for(const k in at)e.setAttribute(k,at[k]);svg.append(e);return e};
+ dots.push(mk('circle',{cx:x,cy:y,r:17,style:'--c:'+HUES[i]}));mk('text',{x,y:y+4}).textContent=i+1}
+let seq=[],ear=false,busy=false,sel=null,clear;
+// woven web: every pair of notes joined by a two-colour yarn
+const weft={},svgEl=(n,at,p)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',n);for(const k in at)e.setAttribute(k,at[k]);p.append(e);return e};
+const loomG=svgEl('g',{},svg);svg.prepend(loomG);
+for(const k of[4,2,3,1])for(let a=0;a+k<5;a++){const b=a+k,g=svgEl('g',{class:'weft'},loomG),at={x1:pts[a][0],y1:pts[a][1],x2:pts[b][0],y2:pts[b][1]};
+ svgEl('line',{...at,stroke:'#0a0c22','stroke-width':7},g);svgEl('line',{...at,stroke:HUES[a],'stroke-width':3},g);svgEl('line',{...at,stroke:HUES[b],'stroke-width':3,'stroke-dasharray':'7 7'},g);weft[a+''+b]=g}
+let anchor=weaver,noteTimer;
+function say(t,who){const n=$('note');anchor=who||sel||weaver;n.textContent=t;n.hidden=!t;clearTimeout(noteTimer);noteTimer=setTimeout(()=>n.hidden=true,6000)}
+const line=(a,tip)=>{const used=new Set(a.slice(1).map((n,i)=>Math.min(n,a[i])+''+Math.max(n,a[i])));for(const k in weft)weft[k].classList.toggle('lit',used.has(k));trail.setAttribute('points',a.map(n=>pts[n]).concat(tip?[tip]:[]).join(' '))};
+function flash(n){dots[n].classList.add('on');trail.style.stroke=HUES[n];beads[n].userData.u=1;staffLight.color.set(HUES[n]);staffLight.intensity=2;setTimeout(()=>dots[n].classList.remove('on'),500)}
+function timer(on){const t=$('timer');t.classList.remove('run');if(on){t.getBoundingClientRect();t.classList.add('run')}}
+const fx=[],RG=new T.RingGeometry(.85,1,40),SG=new T.SphereGeometry(.09,8,6);
+const tip=()=>staff.localToWorld(new T.Vector3(0,.75,0)),at=o=>new T.Vector3(o.position.x,o==lamp?1.7:.6,o.position.z);
+function fly(n,a,b){const m=mesh(SG,new T.MeshBasicMaterial({color:HUES[n],transparent:true}),a.x,a.y,a.z),r=mesh(RG,new T.MeshBasicMaterial({color:HUES[n],transparent:true,side:T.DoubleSide,depthWrite:false}),a.x,.04,a.z);r.rotation.x=-Math.PI/2;fx.push({m,r,a,b,t:0})}
+function sing(o,d){songs().forEach((s,i)=>{if(s.join()==d.join())learn(i,false);else if([...s].reverse().join()==d.join())learn(i,true)});timer(false);busy=true;seq=[];clearTimeout(clear);line([]);d.forEach((n,i)=>{tone(n,i*.6);setTimeout(()=>{o.userData.pulse=1;if(!ear){flash(n);fly(n,at(o),tip());line(d.slice(0,i+1))}},i*600)});
+ setTimeout(()=>{busy=false;line([])},2400)}
+function add(n){if(busy)return;if(seq.length==3)seq=[];if(seq.at(-1)==n)return;
+ if(!seq.length){clearTimeout(clear);timer(true);clear=setTimeout(()=>{seq=[];drag=false;line([]);timer(false);say('The thread slipped. Start the song again.',weaver);feedback(false)},5000)}seq.push(n);fly(n,tip(),armed&&sel?at(sel):tip().add(new T.Vector3(0,1,0)));tone(n);flash(n);line(seq);if(seq.length==3){good=false;const aimed=armed&&sel;cast();if(!good&&aimed)feedback(false)}}
+function cast(){const is=d=>seq.join()==d.join(),rev=d=>[...d].reverse();
+ const v=is(open)?['open',true]:is(rev(open))?['open',false]:is(kindle)?['light',true]:is(rev(kindle))?['light',false]:is(weave)?['weave',true]:is(rev(weave))?['weave',false]:null;
+ clearTimeout(clear);timer(false);clear=setTimeout(()=>{seq=[];line([])},900);
+ if(!armed)return say('The thread drifts. Walk up to something and choose Cast first.',weaver);
+ const id=sel.userData.id,fits=v&&(v[0]=='open'?id=='gate'||id=='shell'||id=='fan':v[0]=='light'?id=='lamp'||id=='worm':id=='span');
+ if(!fits)return say('Nothing answers that song here.');
+ if(id=='gate'&&weaver.position.distanceTo(gate.position)>6.5)return say('Too far away. Walk closer to the gate.',weaver);
+ if(id=='gate'&&!v[1]&&Math.abs(weaver.position.z+1.5)<.6)return say('You are standing in the gateway.',weaver);
+ if(id=='fan'&&v[1]&&sel.userData.on)return say('It is already as wide as it can be.');
+ if(id=='fan'&&v[1]&&weaver.position.z<-8.6)return say('You are too close to the loom side to open it.',weaver);
+ if(id=='span'&&!v[1]&&weaver.position.z<-6)return say('You are standing past the posts.',weaver);
+ good=true;feedback(true);learn(['open','light','weave'].indexOf(v[0]),!v[1]);sel.userData.on=v[1];$('note').hidden=true;say(id=='span'&&v[1]?'Threads cross the dark. Cross over and step through the loom.':id=='lamp'&&v[1]?'The lantern wakes, and something rises out of the dark beyond it. A spider stirs nearby.':v[1]?(id=='shell'?'The shell answers. For the gate, choose Cast on the gate, then play the same song.':'It answers.'):'The song runs backwards, and so does the world.')}
+let drag=false;
+const local=e=>{const r=svg.getBoundingClientRect();return[(e.clientX-r.left)*340/r.width,(e.clientY-r.top)*180/r.height]};
+function hit(e){const p=local(e),n=pts.findIndex(q=>Math.hypot(q[0]-p[0],q[1]-p[1])<22);if(n>=0){add(n);if(seq.length==3)drag=false}if(drag&&seq.length&&seq.length<3)line(seq,p)}
+svg.onpointerdown=e=>{if(busy)return;drag=true;if(seq.length==3)seq=[];svg.setPointerCapture(e.pointerId);hit(e)};
+svg.onpointermove=e=>drag&&hit(e);
+svg.onpointerup=svg.onpointercancel=()=>{drag=false;line(seq)};
+// views, walking, selecting
+let fp=false,yaw=0,pitch=0,target=weaver.position.clone(),down=null;
+function toggle(){fp=!fp;yaw=pitch=0;fp?icon('view',ICON.table,'Tabletop view (V)'):icon('view',ICON.person,'First person view (V)')}
+function toggleEar(){ear=!ear;icon('ear',ICON.ear,'Ear only: '+(ear?'on':'off')+' (H)');$('ear').setAttribute('aria-pressed',ear)}
+$('view').onclick=toggle;$('ear').onclick=toggleEar;$('snd').onclick=()=>{$('snd').blur();toggleSound()};
+onkeydown=e=>{if(e.repeat)return;const k=e.key.toLowerCase();if(k=='v')toggle();if(k=='h')toggleEar();if(k=='m')toggleSound();if(k=='j')journal();if(k=='escape')journal(false);if(k>='1'&&k<='5')add(+k-1)};
+const ray=new T.Raycaster(),c=R.domElement;
+c.onpointerdown=e=>{down={x:e.clientX,y:e.clientY,lx:e.clientX,ly:e.clientY,moved:false};c.setPointerCapture(e.pointerId)};
+c.onpointermove=e=>{if(!down)return;if(Math.hypot(e.clientX-down.x,e.clientY-down.y)>6)down.moved=true;if(down.moved){yaw-=(e.clientX-down.lx)*.005;if(fp)pitch=Math.max(-1,Math.min(1,pitch-(e.clientY-down.ly)*.004))}down.lx=e.clientX;down.ly=e.clientY};
+c.onpointerup=e=>{const d=down;down=null;if(!d||d.moved)return;ray.setFromCamera(new T.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),cam);
+ const h=ray.intersectObjects([...things.filter(o=>o.visible),ground,...(woven()?[beyond,web]:[])],true)[0];if(!h)return;let o=h.object;while(o.parent!=S)o=o.parent;
+ if(o==ground||o==beyond||o==web){target.set(h.point.x,0,h.point.z);if(!walkable(target))target.setLength(6.3);return}
+ const to=new T.Vector3(o.position.x,0,o.position.z);
+ if(o==gate){to.z+=weaver.position.z>-1.5?.9:-.9;target.copy(to)}else target.copy(to.clone().add(weaver.position.clone().sub(to).setLength(1.2)))};
+const NAMES={shell:'A pale shell',worm:'A cloud of fireflies',gate:'A gate in the hedge',lamp:'A lantern',spider:'A silver spider',span:'A pair of bare posts',fan:'A great blossom'};
+let armed=false;
+function arm(v){armed=v;document.querySelector('[data-a=cast]').classList.toggle('on',v)}
+function act(a){if(!sel||busy)return;$('note').hidden=true;const u=sel.userData,id=u.id;arm(a=='cast');
+ if(a=='cast')return say('The distaff turns to '+NAMES[id].replace('A ','the ')+'. Play a song.',weaver);
+ if(a=='look')return read({shell:'Its two halves are '+(u.on?'parted.':'closed tight. It looks ready to sing.'),worm:'They drift and blink, as if humming together.',gate:u.on?'The bars have sunk into the earth.':'Iron bars, shut. No latch, no keyhole.',lamp:u.on?'It burns warm over the whole island.':'Cold glass and an unlit wick.',spider:'It spins in the lantern light, plucking a tune.',span:u.on?'A bridge of coloured thread.':'Two posts facing the loom, with nothing strung between them.',fan:u.on?'Its petals are spread wide across the bridge. Nothing gets past.':'Folded shut beneath the bridge.'}[id]);
+ if(id=='shell'){u.on=!u.on;say(u.on?'The shell sings as it opens.':'The shell sings as it closes.');sing(sel,u.on?open:[...open].reverse())}
+ else if(id=='worm'){say('The fireflies hum as they brighten.');sing(sel,kindle)}
+ else if(id=='spider'){say('The spider plucks its thread.');sing(sel,weave)}
+ else say(id=='fan'?'Not a sound. It has finished blooming.':id=='span'?'The posts are silent.':id=='gate'?'Only the hedge rustling. The gate has no song.':'Silence. The lantern is waiting for a song.')}
+for(const b of document.querySelectorAll('#menu button'))b.onclick=()=>{b.blur();act(b.dataset.a)};
+function near(){let best=null,d=2.2;for(const o of things){if(!o.visible||o.userData.walking)continue;const k=Math.hypot(o.position.x-weaver.position.x,o.position.z-weaver.position.z);if(k<d){best=o;d=k}}
+ if(best!=sel){sel=best;arm(false);if(anchor!=weaver)$('note').hidden=true;ring.visible=!!best;if(best){ring.position.set(best.position.x,.05,best.position.z);say(NAMES[best.userData.id])}}}
+function read(t){say(t,sel)}
+function floatNote(){const n=$('note');if(n.hidden)return;const me=anchor==weaver,v=new T.Vector3(anchor.position.x,me?1.7:anchor==lamp?2.5:1.9,anchor.position.z).project(cam),behind=v.z>1||(me&&fp),docked=fp||innerWidth<600;
+ let y=behind?innerHeight-250:(1-v.y)/2*innerHeight-(docked||anchor!=sel?8:58);y=Math.max(n.offsetHeight+60,Math.min(innerHeight-250,y));
+ const w=n.offsetWidth/2+8;n.style.left=(behind?innerWidth/2:Math.max(w,Math.min(innerWidth-w,(v.x+1)/2*innerWidth)))+'px';n.style.top=y+'px'}
+function place(){near();const m=$('menu');m.hidden=!sel;floatNote();if(!sel)return;
+ if(fp||innerWidth<600){m.style.left='50%';m.style.top=innerHeight-190+'px';return}
+ const v=new T.Vector3(sel.position.x,sel==lamp?2.5:1.9,sel.position.z).project(cam); m.style.left=Math.max(100,Math.min(innerWidth-100,(v.x+1)/2*innerWidth))+'px';m.style.top=Math.max(120,Math.min(innerHeight-190,(1-v.y)/2*innerHeight))+'px'}
+function resize(){R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}onresize=resize;resize();
+const look=new T.Vector3(),want=new T.Vector3(),aim=new T.Vector3(),clock=new T.Clock();
+cam.position.set(0,19,23);
+const beyond=new T.Group();S.add(beyond);let reveal=0;const dark=new T.Color(0x070b1f),dawn=new T.Color(0x151d4a);
+mesh(new T.CylinderGeometry(2.8,.6,2.5,9),mat(0x55758a,0x14222c),0,-1.25,-11.5,beyond);
+for(let i=0;i<4;i++)mesh(new T.CylinderGeometry(.45,.3,.25,7),mat(0x8d86c9,0x2a2560),Math.sin(i*2)*.4,-.15,-7.3-i*.6,beyond);
+for(const x of[-1,1])mesh(new T.BoxGeometry(.2,2.6,.2),mat(0xc9985a,0x4a3010),x,1.3,-11.5,beyond);
+mesh(new T.BoxGeometry(2.4,.2,.2),mat(0xc9985a,0x4a3010),0,2.6,-11.5,beyond);
+for(let i=0;i<9;i++)mesh(new T.BoxGeometry(.04,2.4,.04),new T.MeshBasicMaterial({color:HUES[i%5]}),-.8+i*.2,1.3,-11.5,beyond);
+const sp=[];for(let i=0;i<300;i++)sp.push((Math.random()-.5)*40,Math.random()*10-1,-10-Math.random()*14);
+const stars=new T.Points(new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute(sp,3)),new T.PointsMaterial({color:0xfff1c8,size:.12,transparent:true,opacity:0,fog:false}));S.add(stars);
+// diorama stand, table and tiny scenery
+mesh(new T.CylinderGeometry(4.8,5.2,.6,48),mat(0x2a2c42),0,-2.3,0);mesh(new T.CylinderGeometry(40,40,.2,48),mat(0x10162e),0,-2.7,0);
+const bark=mat(0x6a4630),leaf=mat(0x4f8a5a),stone=mat(0x9a98a8),tuft=mat(0x78a85c);
+for(let i=0;i<22;i++){const a=i*2.4,x=Math.cos(a)*(5.5+i%3*.4),z=Math.sin(a)*(5.5+i%3*.4);if(z<-4||(Math.abs(z+1.5)<1))continue;const h=.35+i%4*.12;mesh(new T.CylinderGeometry(.05,.07,.3,5),bark,x,.15,z);mesh(new T.ConeGeometry(h*.6,h*1.8,7),leaf,x,.3+h*.9,z)}
+for(let i=0;i<160;i++){const a=i*2.39996,r=Math.sqrt(i/160)*6.4;mesh(new T.ConeGeometry(.04,.1+i%3*.04,4),i%7?tuft:stone,Math.cos(a)*r,.05,Math.sin(a)*r)}
+S.traverse(o=>{if(o.isMesh&&o.material.isMeshStandardMaterial)o.castShadow=o.receiveShadow=true});
+shell.traverse(o=>o.receiveShadow=false);
+say('Click the pale shell to walk up to it. Drag the view to turn.',weaver);
+const legs=spider.children.filter(l=>l.geometry.type=='BoxGeometry');let crawl=0;
+const route=new T.CatmullRomCurve3([[-5.2,-2.5],[-1.6,-3],[1.3,-4.4],[3.6,-3.4]].map(([x,z])=>new T.Vector3(x,0,z)));
+// one shot per area: [turn, height, distance, aim x, aim y, aim z]
+const SHOTS=[[0,14,18,0,-1,2],[.45,12,14,0,-.5,-3.8],[-.6,9,15,0,-.5,-9.8]];let area=0;
+const found=[0,1,2].map(()=>[false,false]),TUNES=[['Opening','Closing','the shell'],['Kindling','Snuffing','the fireflies'],['Weaving','Unweaving','the spider']];
+const songs=()=>[open,kindle,weave];
+function learn(i,back){if(i<0||found[i][+back])return;found[i][+back]=true;journalIcon();$('log').style.borderColor='var(--thread)';draw()}
+function glyph(d){const at=i=>[50-42*Math.cos(Math.PI*i/4),50-40*Math.sin(Math.PI*i/4)];return '<svg viewBox="0 0 100 58"><polyline points="'+d.map(at).join(' ')+'" stroke="#ffd98a" stroke-width="2"/>'+HUES.map((c,i)=>'<circle cx="'+at(i)[0]+'" cy="'+at(i)[1]+'" r="5" style="--c:'+c+(d[0]==i?';fill:'+c:'')+'"/>').join('')+'</svg>'}
+function draw(){$('tunes').innerHTML=found.map((f,i)=>{if(!f[0]&&!f[1])return '<div class="tune"><span>An unheard tune</span></div>';
+  return [0,1].filter(b=>f[b]).map(b=>{const d=b?[...songs()[i]].reverse():songs()[i];return '<div class="tune">'+(ear?'':glyph(d))+'<span><b>'+TUNES[i][b]+'</b>'+(b?'played backwards':'from '+TUNES[i][2])+(ear?'':'<br>'+d.map(n=>n+1).join(' · '))+'</span><button data-d="'+d.join('')+'">Play</button></div>'}).join('')}).join('')}
+$('tunes').onclick=e=>{const d=e.target.dataset.d;if(d)[...d].forEach((n,i)=>tone(+n,i*.6))};
+function journal(show){const b=$('book');b.hidden=show===undefined?!b.hidden:!show;$('log').style.borderColor='';if(!b.hidden)draw()}
+$('log').onclick=()=>{$('log').blur();journal()};$('shut').onclick=()=>journal(false);
+// semi-sphere under the notes: the ten threads as a parallax occlusion height field
+const DR=new T.WebGLRenderer({canvas:$('dome'),alpha:true,premultipliedAlpha:false});DR.setPixelRatio(Math.min(devicePixelRatio,2));
+const rgb=h=>new T.Vector3(...[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255)),keys=Object.keys(weft);
+const U={seg:{value:keys.map(k=>new T.Vector4(...pts[k[0]],...pts[k[1]]))},ca:{value:keys.map(k=>rgb(HUES[k[0]]))},cb:{value:keys.map(k=>rgb(HUES[k[1]]))},lit:{value:keys.map(()=>0)},tilt:{value:new T.Vector2()}};
+const domeScene=new T.Scene(),flat=new T.OrthographicCamera(-1,1,1,-1,0,1);
+domeScene.add(new T.Mesh(new T.PlaneGeometry(2,2),new T.ShaderMaterial({uniforms:U,transparent:true,vertexShader:'varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}',
+fragmentShader:`varying vec2 v;uniform vec4 seg[10];uniform vec3 ca[10],cb[10];uniform float lit[10];uniform vec2 tilt;
+float field(vec2 p,out vec3 col,out float glow){
+ vec2 q=(p-vec2(170.,160.))/160.;vec2 s=vec2(asin(clamp(q.x,-1.,1.)),asin(clamp(q.y,-1.,1.)))*9.;
+ vec2 c=floor(s),f=fract(s)-.5;
+ float a=sqrt(max(0.,1.-f.x*f.x*7.))*(.65+.35*sin(3.1416*(s.y+c.x))),b=sqrt(max(0.,1.-f.y*f.y*7.))*(.65-.35*sin(3.1416*(s.x+c.y)));
+ float h=max(a,b)*.3;col=a>b?vec3(.22,.2,.45):vec3(.16,.17,.38);glow=0.;
+ for(int k=0;k<10;k++){vec2 A=seg[k].xy,d=seg[k].zw-A;float len=length(d),t=clamp(dot(p-A,d)/(len*len),0.,1.);
+  float r=length(p-A-d*t)/4.5;if(r>=1.)continue;
+  float hk=sqrt(1.-r*r)*(.72+.28*sin(t*len*.12+float(k)*1.9));
+  if(hk>h){h=hk;col=mix(ca[k],cb[k],step(.5,fract(t*len/14.+r*.35)))*(.55+.45*lit[k]);glow=lit[k];}}
+ return h;}
+void main(){
+ vec2 p=vec2(v.x*340.,(1.-v.y)*180.);vec2 q=vec2(p.x-170.,160.-p.y)/160.;if(q.y<0.)q.y*=6.;
+ float r2=dot(q,q);if(r2>1.)discard;
+ vec3 n=vec3(q,sqrt(1.-r2));vec2 off=vec2(n.x+tilt.x,-(n.y*.6+tilt.y))*9.;
+ vec3 col;float glow,d=0.,prev=0.,gap=1.;vec2 at=p;
+ for(int i=0;i<=20;i++){d=float(i)/20.;at=p-off*d;float g=1.-field(at,col,glow)-d;if(g<=0.){float w=g/(g-gap);d=mix(d,prev,w);at=p-off*d;break;}gap=g;prev=d;}
+ float h=field(at,col,glow);vec3 c2;float g2;
+ vec2 gr=vec2(field(at+vec2(1.,0.),c2,g2)-h,field(at+vec2(0.,1.),c2,g2)-h);
+ vec3 bump=normalize(n+vec3(-gr.x,gr.y,0.)*2.2);
+ float light=.35+.75*max(0.,dot(bump,normalize(vec3(-.5,.7,.6))));
+ float rim=pow(1.-n.z,3.);
+ vec3 out3=col*light*(.55+.45*h)+col*glow*.8+vec3(.35,.45,.9)*rim*.7;
+ gl_FragColor=vec4(out3,clamp(.45+h*.5+rim*.3,0.,.96));}`})));
+const lean=new T.Vector2();addEventListener('pointermove',e=>lean.set((e.clientX/innerWidth-.5)*1.1,(.5-e.clientY/innerHeight)*.8));
+function drawDome(){const el=$('dome'),w=el.clientWidth,h=el.clientHeight;if(el.width!=Math.floor(w*DR.getPixelRatio()))DR.setSize(w,h,false);
+ U.tilt.value.set(lean.x+Math.sin(clock.elapsedTime*.6)*.3,lean.y+Math.cos(clock.elapsedTime*.45)*.2);
+ keys.forEach((k,i)=>U.lit.value[i]+=((weft[k].classList.contains('lit')?1:0)-U.lit.value[i])*.2);DR.render(domeScene,flat)}
+let good=false;
+function feedback(ok){for(const e of[$('pad'),$('flash')]){e.classList.remove('good','bad');e.getBoundingClientRect();e.classList.add(ok?'good':'bad')}
+ if(navigator.vibrate)navigator.vibrate(ok?30:[60,50,60]);
+ if(ok){tone(5,.3);tone(7,.42);tone(10,.54);const from=at(sel);for(let i=0;i<10;i++){const a=i*.628;fly(i%5,from,from.clone().add(new T.Vector3(Math.cos(a)*1.3,.4+i%3*.3,Math.sin(a)*1.3)))}}
+ else{const s=AC.currentTime+.25,o=AC.createOscillator(),g=AC.createGain();o.type='sawtooth';o.frequency.setValueAtTime(110,s);o.frequency.exponentialRampToValueAtTime(55,s+.35);g.gain.setValueAtTime(.12,s);g.gain.exponentialRampToValueAtTime(.001,s+.4);o.connect(g).connect(AC.destination);o.start(s);o.stop(s+.45)}}
+const planks=[...web.children],strands=[0,1,2,3,4].map(i=>mesh(new T.BoxGeometry(.04,.04,1),new T.MeshBasicMaterial({color:HUES[i]}),0,0,-6.3,web));
+R.setAnimationLoop(()=>{const dt=Math.min(clock.getDelta(),.05),k=1-Math.exp(-6*dt),p=weaver.position;
+ let goal=target;const s=Math.sign(p.z+1.5);
+ if(gate.userData.on&&s*(target.z+1.5)<0)goal=new T.Vector3(0,0,-1.5+(Math.abs(p.x)>.3||Math.abs(p.z+1.5)>.75?s:-s)*.7);
+ const zone=z=>z<-9.2?2:z<-6?1:0,a=zone(p.z),b=zone(target.z),V=z=>new T.Vector3(0,0,z);
+ if(woven()&&a!=b)goal=a==0?V(Math.abs(p.x)>.25||p.z>-5.8?-6:-9.4):a==1?V(b==2?-9.4:-5.8):V(Math.abs(p.x)>.25||p.z<-9.5?-9.3:-5.8);
+ const step=goal.clone().sub(p),len=step.length();
+ if(len>.02){const n=p.clone().add(step.setLength(Math.min(len,3*dt)));
+  const crosses=(p.z+1.5)*(n.z+1.5)<=0;if(crosses&&(!gate.userData.on||Math.abs(n.x)>.9)){target.copy(p);say('The hedge and gate bar the way.',weaver)}else if(!walkable(n)){target.copy(p);if(woven()&&knit<1&&n.z<-6)say('The threads are still weaving.',weaver);if(fan.userData.on&&n.z<-8.6)say('The open blossom bars the way.',weaver)}else p.copy(n)}
+ spider.visible=span.visible=lamp.userData.on;
+ knit=woven()?Math.min(1,knit+dt/3):Math.max(0,knit-dt/1.8);web.visible=knit>0;fan.visible=woven()&&knit>=1;
+ strands.forEach((q,i)=>{const u=Math.max(0,Math.min(1,knit/.35-i*.12)),len=Math.max(.001,u*3);q.scale.z=len;q.position.set(-.6+i*.3+Math.sin(knit*9+i*2)*(1-knit)*.35,.05+Math.sin(Math.PI*knit)*.3,-6.25-len/2)});
+ planks.forEach((q,i)=>{const u=Math.max(0,Math.min(1,((knit-.25)/.75*12.5-i)/1.5));q.visible=u>0;q.scale.x=Math.max(.001,u);q.position.x=(i%2?.7:-.7)*(1-u);q.position.y=-.02+Math.sin(Math.PI*u)*.35});
+ crawl=lamp.userData.on?Math.min(1,crawl+dt/5):0;const moving=lamp.userData.on&&crawl<1;spider.userData.walking=moving;
+ route.getPointAt(crawl,spider.position);const dir=route.getTangentAt(crawl);spider.rotation.y=moving?Math.atan2(dir.x,dir.z):0;
+ legs.forEach((l,i)=>l.rotation.y=moving?Math.sin(clock.elapsedTime*18+i*1.7)*.45:0);spider.position.y=moving?Math.abs(Math.sin(clock.elapsedTime*18))*.04:0;
+ const wide=fan.userData.on;petals.forEach((q,i)=>q.rotation.z+=((wide?(i-3)*.42:0)-q.rotation.z)*k);fan.position.y+=((wide?0:-1.7)-fan.position.y)*k*.5;
+ if(!done&&Math.abs(p.x)<1&&p.z<-11.4){done=true;say('');setTimeout(()=>{$('end').hidden=false;[...open,...kindle,...weave].forEach((n,i)=>tone(n,.6+i*.32))},300)}
+ weaver.visible=!fp;
+ if(fp){want.set(p.x,1.35,p.z);aim.set(p.x-Math.sin(yaw)*Math.cos(pitch),1.35+Math.sin(pitch),p.z-Math.cos(yaw)*Math.cos(pitch))}
+ else{const far=Math.max(1,1.1/cam.aspect);const z=weaver.position.z,next=z>(area==0?-1.9:-1.1)?0:z>(area==2?-5.6:-6.4)?1:2;if(next!=area){area=next;yaw=0}
+ const[turn,high,back,ax,ay,az]=SHOTS[area];aim.set(ax,ay,az);want.set(Math.sin(yaw+turn)*back*far,high*far,Math.cos(yaw+turn)*back*far).add(aim)}
+ cam.fov+=((fp?65:30)-cam.fov)*k;cam.updateProjectionMatrix();$('tilt').style.opacity=fp?0:1;
+ cam.position.lerp(want,k);S.fog.near=fp?14:cam.position.length();S.fog.far=S.fog.near+18+reveal*18;
+ reveal+=((lamp.userData.on?1:0)-reveal)*(1-Math.exp(-1.5*dt));beyond.visible=reveal>.01;beyond.position.y=(reveal-1)*4;stars.material.opacity=.6+.4*reveal;S.background.copy(dark).lerp(dawn,reveal);S.fog.color.copy(S.background);look.lerp(aim,fp?1-Math.exp(-14*dt):k);cam.lookAt(look);
+ for(const o of things){const u=o.userData;u.pulse=Math.max(0,u.pulse-dt*2);o.scale.setScalar(1+u.pulse*.2)}
+ lid.rotation.x+=((shell.userData.on?-1:0)-lid.rotation.x)*k;
+ gate.position.y+=((gate.userData.on?-1.8:0)-gate.position.y)*k;
+ const t=clock.elapsedTime,hum=worm.userData.pulse;flyLight.intensity=.9+hum*1.6;
+ flies.forEach((q,i)=>{q.position.set(Math.sin(t*(.5+i%5*.13)+i*2)*.75,.8+Math.sin(t*(.8+i%3*.2)+i)*.45,Math.cos(t*(.4+i%7*.09)+i*3)*.65);q.scale.setScalar(.5+.8*Math.max(0,Math.sin(t*2.5+i*1.7))+hum)});
+ 
+ const lit=lamp.userData.on;flame.emissive.setHex(lit?0xffb040:0);lampLight.intensity+=((lit?2:0)-lampLight.intensity)*k;hemi.intensity+=((lit?.9:.55)-hemi.intensity)*k;
+  staffLight.intensity*=Math.exp(-3*dt);beads.forEach((b,i)=>{const u=b.userData.u=Math.max(0,b.userData.u-dt*1.6);b.scale.setScalar(1+u*1.3);b.material.color.set(HUES[i]).multiplyScalar(.4+.6*u)});
+ if(fp){cam.updateMatrixWorld();staff.position.set(.32,-.3,-1).applyMatrix4(cam.matrixWorld);staff.quaternion.copy(cam.quaternion);staff.scale.setScalar(.55)}
+ else{staff.position.set(p.x+.35,.75,p.z);staff.quaternion.identity();staff.scale.setScalar(1)}
+ for(let i=fx.length-1;i>=0;i--){const f=fx[i];f.t+=dt*1.3;const u=Math.min(1,f.t);f.m.position.lerpVectors(f.a,f.b,u);f.m.position.y+=Math.sin(Math.PI*u)*.9;f.m.scale.setScalar(1+Math.sin(u*19)*.3);f.r.scale.setScalar(.3+u*2);f.r.material.opacity=1-u;
+  if(u==1){S.remove(f.m,f.r);f.m.material.dispose();f.r.material.dispose();fx.splice(i,1)}}
+ place();R.render(S,cam);drawDome()});
+</script>
+</body>
+</html>
